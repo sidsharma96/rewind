@@ -251,3 +251,31 @@ func TestDiagnosisInterpretsCommandObservationsOnlyWhenSelected(t *testing.T) {
 		t.Fatalf("interpretation applied without selection:\n%s", raw)
 	}
 }
+
+func TestDiagnosisTextPreservesEscapingAndLineBoundaries(t *testing.T) {
+	const text = "first\r\n\n\x1b[2J\u202e\xff\n\n"
+	const want = "  response:\n    | first\\u{d}\n    | \n    | \\u{1b}[2J\\u{202e}\\u{fffd}\n    | \n"
+	for _, limit := range []int{len(want), len(want) - 1} {
+		var buf bytes.Buffer
+		out := &limitedWriter{w: &buf, left: limit}
+		writeText(out, "response", text, nil, 1)
+		expected := want
+		if limit < len(want) {
+			expected = strings.TrimSuffix(want, "    | \n") + "OUTPUT LIMIT REACHED: the remaining sections are not shown.\n"
+		}
+		if buf.String() != expected {
+			t.Errorf("limit %d got %q, want %q", limit, buf.String(), expected)
+		}
+	}
+}
+
+type brokenDiagnosisWriter struct{ err error }
+
+func (w brokenDiagnosisWriter) Write([]byte) (int, error) { return 0, w.err }
+
+func TestDiagnosisReturnsWriterError(t *testing.T) {
+	failure := errors.New("reader closed")
+	if err := WriteDiagnosis(brokenDiagnosisWriter{failure}, baseRead(t), diagCodec(t), 1<<20); !errors.Is(err, failure) {
+		t.Fatalf("got %v, want writer error", err)
+	}
+}

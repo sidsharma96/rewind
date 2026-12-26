@@ -248,11 +248,13 @@ type limitedWriter struct {
 	err     error
 }
 
+func (l *limitedWriter) done() bool { return l.stopped || l.err != nil }
+
 // line writes one output line. Every line is escaped here, at the only sink, so
 // producer-controlled text in any field cannot add lines or control the terminal.
 // Escaping is idempotent: already escaped text contains no characters it changes.
 func (l *limitedWriter) line(format string, args ...any) {
-	if l.stopped || l.err != nil {
+	if l.done() {
 		return
 	}
 	s := oneLine(fmt.Sprintf(format, args...)) + "\n"
@@ -321,6 +323,9 @@ func WriteDiagnosis(w io.Writer, r DiagnosisRead, metadata record.MetadataCodec,
 	v.repeats()
 	v.out.line("SPANS (reported start order; #n references are local to this view)")
 	for _, d := range v.spans {
+		if v.out.done() {
+			break
+		}
 		writeSpan(v.out, d, r.Trace, v.first, v.ref, v.shown)
 	}
 	return v.out.err
@@ -680,6 +685,9 @@ func writeSpan(out *limitedWriter, d *diagnosisSpan, trace string, first uint64,
 // writeText prints captured text with a line prefix. Long text already printed in
 // full is referenced instead of repeated.
 func writeText(out *limitedWriter, label, text string, shown map[[32]byte]string, ref int) {
+	if out.done() {
+		return
+	}
 	if len(text) >= 128 {
 		k := sha256.Sum256([]byte(text))
 		if at, ok := shown[k]; ok {
@@ -693,8 +701,12 @@ func writeText(out *limitedWriter, label, text string, shown map[[32]byte]string
 		return
 	}
 	out.line("  %s:", label)
-	for _, l := range strings.Split(strings.TrimSuffix(terminalSafe(text), "\n"), "\n") {
-		out.line("    | %s", l)
+	// Split before escaping. Each line passes through the same safe output sink.
+	for line := range strings.SplitSeq(strings.TrimSuffix(text, "\n"), "\n") {
+		if out.done() {
+			break
+		}
+		out.line("    | %s", line)
 	}
 }
 
