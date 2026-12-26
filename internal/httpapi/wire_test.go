@@ -3,6 +3,7 @@ package httpapi
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
@@ -151,6 +152,29 @@ func TestClientLostOrMalformedReplyNeverConfirmsWrite(t *testing.T) {
 		}
 		s.Close()
 	}
+}
+
+func FuzzCanonicalBodyData(f *testing.F) {
+	for _, s := range []string{"", "YQ==", "AP8=", "+///", "YQ", "YQ=\r=", "AP8=\n", "YR==", "AP9=", "YWJj!"} {
+		f.Add(s)
+	}
+	f.Fuzz(func(t *testing.T, s string) {
+		// Re-encoding is an independent check for the unique wire spelling.
+		want, err := base64.StdEncoding.DecodeString(s)
+		valid := err == nil && base64.StdEncoding.EncodeToString(want) == s
+		state := record.BodyPresent
+		body, bodyErr := (Body{State: &state, Data: &s}).value()
+		result, resultErr := (Result{Data: s}).Bytes()
+		if !valid {
+			if bodyErr != ErrProtocol || resultErr != ErrProtocol || body.Data != nil || result != nil {
+				t.Fatal("invalid Base64 accepted or partial bytes returned")
+			}
+			return
+		}
+		if bodyErr != nil || resultErr != nil || !bytes.Equal(body.Data, want) || !bytes.Equal(result, want) {
+			t.Fatal("canonical Base64 did not return the original bytes")
+		}
+	})
 }
 
 func FuzzStrictCaptureJSON(f *testing.F) {

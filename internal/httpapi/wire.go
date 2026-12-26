@@ -99,13 +99,27 @@ func body(b record.Body) Body {
 	state, data := b.State, base64.StdEncoding.EncodeToString(b.Data)
 	return Body{&state, &data}
 }
+
+// Strict checks padding bits but still ignores line breaks. Reject those
+// explicitly so each body has just one padded standard Base64 spelling.
+func decodeBodyData(s string) ([]byte, error) {
+	if strings.ContainsAny(s, "\r\n") {
+		return nil, ErrProtocol
+	}
+	data, err := base64.StdEncoding.Strict().DecodeString(s)
+	if err != nil {
+		return nil, ErrProtocol
+	}
+	return data, nil
+}
+
 func (b Body) value() (record.Body, error) {
 	if b.State == nil || b.Data == nil {
 		return record.Body{}, ErrProtocol
 	}
-	data, err := base64.StdEncoding.Strict().DecodeString(*b.Data)
-	if err != nil || base64.StdEncoding.EncodeToString(data) != *b.Data {
-		return record.Body{}, ErrProtocol
+	data, err := decodeBodyData(*b.Data)
+	if err != nil {
+		return record.Body{}, err
 	}
 	switch *b.State {
 	case record.BodyMissing, record.BodyRedacted:
