@@ -3,6 +3,7 @@ package httpapi
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
@@ -398,15 +399,24 @@ func (s *Server) readCapture(ctx context.Context, e ingest.Execution) (Capture, 
 	return Capture{execution(e), r, body(v.Capture.Request), body(v.Capture.Response)}, nil
 }
 func (s *Server) readResult(ctx context.Context, e ingest.Execution) (Result, error) {
-	v, err := s.captures.Playback(ctx, e)
+	v, r, err := s.playback(ctx, e)
 	if err != nil {
 		return Result{}, err
+	}
+	return Result{execution(v.Execution), r, v.RequestState, base64.StdEncoding.EncodeToString(v.Bytes)}, nil
+}
+
+// Both response formats need the original receipt. Only the JSON API needs Base64 body text.
+func (s *Server) playback(ctx context.Context, e ingest.Execution) (ingest.SavedResult, Receipt, error) {
+	v, err := s.captures.Playback(ctx, e)
+	if err != nil {
+		return ingest.SavedResult{}, Receipt{}, err
 	}
 	r, err := receipt(v.Receipt)
 	if err != nil {
-		return Result{}, err
+		return ingest.SavedResult{}, Receipt{}, err
 	}
-	return Result{execution(v.Execution), r, v.RequestState, *body(record.Body{State: record.BodyPresent, Data: v.Bytes}).Data}, nil
+	return v, r, nil
 }
 
 type boundedBuffer struct {

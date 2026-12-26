@@ -308,27 +308,22 @@ func (s *Server) view(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if r.URL.Path == "/view/response" {
-			result, err := s.readResult(ctx, e)
+			result, savedReceipt, err := s.playback(ctx, e)
 			if err != nil {
 				s.fail(w, r, err, false)
 				return
 			}
-			bytes, err := base64.StdEncoding.Strict().DecodeString(result.Data)
-			if err != nil {
-				s.fail(w, r, err, false)
-				return
-			}
-			if len(bytes) > s.limits.MaxResponseBytes {
+			if len(result.Bytes) > s.limits.MaxResponseBytes {
 				s.fail(w, r, ingest.ErrTooLarge, false)
 				return
 			}
-			receiptJSON, _ := json.Marshal(result.Receipt)
+			receiptJSON, _ := json.Marshal(savedReceipt)
 			w.Header().Set("Rewind-Receipt", base64.RawURLEncoding.EncodeToString(receiptJSON))
 			w.Header().Set("Rewind-Request-State", string(result.RequestState))
 			w.Header().Set("Rewind-Response-State", "present")
 			w.Header().Set("Content-Type", "application/octet-stream")
 			w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=\"rewind-%s-response.bin\"", e.Span.String()))
-			_, _ = w.Write(bytes)
+			_, _ = w.Write(result.Bytes)
 			return
 		}
 		capture, err := s.readCapture(ctx, e)
