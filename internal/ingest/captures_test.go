@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/sidsharma96/rewind/internal/record"
 	"github.com/sidsharma96/rewind/internal/traceid"
@@ -282,12 +283,16 @@ func TestConcurrentCaptureEncodingsResolveOneOriginal(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 		arrived := make(chan struct{}, 2)
 		release := make(chan struct{})
 		m.afterInspect = func() { arrived <- struct{}{}; <-release }
 		var wg sync.WaitGroup
-		receipts := make(chan Receipt, 2)
-		errs := make(chan error, 2)
+		type reply struct {
+			receipt Receipt
+			err     error
+		}
+		results := make(chan reply, 2)
 		for i, writer := range []*Captures{first, second} {
 			wg.Add(1)
 			go func() {
@@ -296,38 +301,39 @@ func TestConcurrentCaptureEncodingsResolveOneOriginal(t *testing.T) {
 				if i == 1 && !same {
 					v.Response.Data = []byte("different")
 				}
-				r, e := writer.WriteCapture(t.Context(), executionOf(sampleID), v)
-				receipts <- r
-				errs <- e
+				r, err := writer.WriteCapture(ctx, executionOf(sampleID), v)
+				results <- reply{r, err}
 			}()
 		}
-		<-arrived
-		<-arrived
-		close(release)
-		wg.Wait()
-		close(errs)
-		close(receipts)
-		succeeded, conflicts := 0, 0
-		for err := range errs {
-			if err == nil {
-				succeeded++
-			} else if errors.Is(err, ErrConflict) {
-				conflicts++
-			} else {
-				t.Fatal(err)
+		func() {
+			defer cancel()
+			defer wg.Wait()
+			defer close(release)
+			for range 2 {
+				select {
+				case <-arrived:
+				case result := <-results:
+					cancel()
+					t.Fatalf("writer finished before both inspections: %v", result.err)
+				case <-ctx.Done():
+					t.Fatal("capture inspections did not complete", ctx.Err())
+				}
 			}
+		}()
+		close(results)
+		original, ok := m.rows[captureIdentity(executionOf(sampleID))]
+		if !ok || len(m.rows) != 1 {
+			t.Fatal("race did not publish exactly one capture under the expected identity")
 		}
-		if (same && (succeeded != 2 || conflicts != 0)) || (!same && (succeeded != 1 || conflicts != 1)) {
-			t.Fatal("race acceptance", same, succeeded, conflicts)
-		}
-		if len(m.rows) != 1 {
-			t.Fatal("race created two records")
-		}
-		original := m.rows[captureIdentity(executionOf(sampleID))]
-		accepted, duplicates := 0, 0
-		for receipt := range receipts {
-			if receipt == (Receipt{}) {
-				continue // A refused conflicting writer receives no acceptance.
+		accepted, duplicates, conflicts := 0, 0, 0
+		for result := range results {
+			receipt := result.receipt
+			if result.err != nil {
+				if !errors.Is(result.err, ErrConflict) || receipt != (Receipt{}) {
+					t.Fatal("unexpected refusal or receipt", result.err, receipt)
+				}
+				conflicts++
+				continue
 			}
 			want := original
 			want.Duplicate = receipt.Duplicate
@@ -340,8 +346,8 @@ func TestConcurrentCaptureEncodingsResolveOneOriginal(t *testing.T) {
 				accepted++
 			}
 		}
-		if accepted != 1 || (same && duplicates != 1) || (!same && duplicates != 0) {
-			t.Fatal("race receipt outcomes", accepted, duplicates)
+		if accepted != 1 || (same && duplicates != 1) || (!same && conflicts != 1) {
+			t.Fatal("race receipt outcomes", same, accepted, duplicates, conflicts)
 		}
 	}
 }

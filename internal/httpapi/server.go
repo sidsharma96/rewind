@@ -238,11 +238,7 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 	}
 	data, err := s.readJSON(w, r)
 	if err != nil {
-		if errors.Is(err, ingest.ErrTooLarge) {
-			s.failure(w, r, 413, "too_large", "refused")
-		} else {
-			s.fail(w, r, err, true)
-		}
+		s.fail(w, r, err, true)
 		return
 	}
 	switch operation {

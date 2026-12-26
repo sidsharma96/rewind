@@ -37,6 +37,14 @@ var (
 	returnPattern = regexp.MustCompile(`name="return" value="([^"]*)"`)
 )
 
+func buildTestBinary(t *testing.T, output, source string) {
+	t.Helper()
+	cmd := exec.CommandContext(t.Context(), "go", "build", "-o", output, source)
+	if data, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("build %s: %v\n%s", source, err, data)
+	}
+}
+
 func loginForm(t *testing.T, page []byte, token string) url.Values {
 	t.Helper()
 	csrf, destination := csrfPattern.FindSubmatch(page), returnPattern.FindSubmatch(page)
@@ -261,10 +269,7 @@ func TestNativeHTTPSharedTraceRetryAndBrowser(t *testing.T) {
 	// HOME configuration. They use only the service origin, CA and reader token.
 	commandDir := t.TempDir()
 	binary := filepath.Join(commandDir, "rewind")
-	build := exec.CommandContext(t.Context(), "go", "build", "-o", binary, "../../cmd/rewind")
-	if output, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build CLI: %s", output)
-	}
+	buildTestBinary(t, binary, "../../cmd/rewind")
 	certFile := filepath.Join(commandDir, "ca.pem")
 	if err := os.WriteFile(certFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw}), 0600); err != nil {
 		t.Fatal(err)
@@ -305,10 +310,7 @@ func TestNativeHTTPSharedTraceRetryAndBrowser(t *testing.T) {
 	// Run both ordinary producer programs as independent processes. Their host
 	// wrapper is trusted; the agent labels in metadata are never authorization.
 	exampleBinary := filepath.Join(commandDir, "shared-trace")
-	build = exec.CommandContext(t.Context(), "go", "build", "-o", exampleBinary, "../../examples/shared-trace")
-	if output, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build producer: %s", output)
-	}
+	buildTestBinary(t, exampleBinary, "../../examples/shared-trace")
 	for _, principal := range []string{"host", "alice", "bob"} {
 		if err := os.WriteFile(filepath.Join(commandDir, principal), []byte(tokens[principal]), 0600); err != nil {
 			t.Fatal(err)

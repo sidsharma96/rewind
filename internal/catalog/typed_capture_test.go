@@ -8,6 +8,7 @@ import (
 
 	"github.com/sidsharma96/rewind/internal/ingest"
 	"github.com/sidsharma96/rewind/internal/record"
+	"github.com/sidsharma96/rewind/internal/traceid"
 )
 
 func nativeCaptureCodec(t *testing.T, threshold int) record.CaptureCodec {
@@ -119,29 +120,11 @@ func TestNativeCaptureResolutionRechecksAuthorityAndExpiry(t *testing.T) {
 			server := httptest.NewServer(peer)
 			t.Cleanup(server.Close)
 			auth := publicationAuthorizer{f.r.Execution.Tenant, writer}
-			original, err := nativeCaptures(t, nativeSpans(t, f.c, server, auth, 32768), 32768).WriteCapture(t.Context(), f.r.Execution, nativeCapture(f.r))
-			if err != nil {
+			if _, err := nativeCaptures(t, nativeSpans(t, f.c, server, auth, 32768), 32768).WriteCapture(t.Context(), f.r.Execution, nativeCapture(f.r)); err != nil {
 				t.Fatal(err)
 			}
-			hook := &captureCatalogHooks{Catalog: f.c, beforeResolve: func() {
-				switch fault {
-				case "grant":
-					f.policy(t, "DELETE FROM "+f.c.table("writer_grants"))
-				case "run":
-					f.policy(t, "UPDATE "+f.c.table("runs")+" SET phase='revoked'")
-				case "expiry":
-					f.policy(t, "UPDATE "+f.c.table("records")+" SET expired=true")
-				case "reference":
-					f.policy(t, "UPDATE "+f.c.table("records")+" SET size=size+1")
-				}
-			}}
-			want := ingest.ErrDenied
-			if fault == "expiry" {
-				want = ingest.ErrExpired
-			}
-			if fault == "reference" {
-				want = ingest.ErrIntegrity
-			}
+			beforeResolve, want := f.resolutionFault(t, fault)
+			hook := &captureCatalogHooks{Catalog: f.c, beforeResolve: beforeResolve}
 			fresh := nativeCaptures(t, nativeSpans(t, hook, server, auth, 1), 1)
 			if r, err := fresh.WriteCapture(t.Context(), f.r.Execution, nativeCapture(f.r)); !errors.Is(err, want) || errors.Is(err, ingest.ErrConflict) || r != (ingest.Receipt{}) {
 				t.Fatal("stale comparison confirmed retry", err)
@@ -149,34 +132,40 @@ func TestNativeCaptureResolutionRechecksAuthorityAndExpiry(t *testing.T) {
 			if peer.count() != 1 {
 				t.Fatal("failed retry uploaded a candidate")
 			}
-			if fault == "reference" {
-				f.policy(t, "UPDATE "+f.c.table("records")+" SET size=$1", original.Reference.Size)
-			}
 		})
 	}
 }
 
 func TestNativeCaptureKindGuards(t *testing.T) {
-	// Nil catalogs prove the kind guards run before any transaction or I/O.
-	c := (*Catalog)(nil)
-	span := ingest.Identity{Kind: ingest.SpanRecord}
-	capture := ingest.Identity{Kind: ingest.CaptureRecord}
-	if _, _, err := c.InspectCapture(t.Context(), span, ingest.Attribution{}); !errors.Is(err, ingest.ErrInvalid) {
-		t.Fatal(err)
-	}
-	if _, _, err := c.PublishCapture(t.Context(), ingest.Reference{Identity: span}, ingest.Attribution{}); !errors.Is(err, ingest.ErrInvalid) {
-		t.Fatal(err)
-	}
-	if _, err := c.ResolveCapture(t.Context(), ingest.Reference{Identity: span}, ingest.Attribution{}, true); !errors.Is(err, ingest.ErrInvalid) {
-		t.Fatal(err)
-	}
-	if _, _, err := c.InspectSpan(t.Context(), capture, ingest.Attribution{}); !errors.Is(err, ingest.ErrInvalid) {
-		t.Fatal(err)
-	}
-	if _, _, err := c.PublishSpan(t.Context(), ingest.Reference{Identity: capture}, ingest.Attribution{}); !errors.Is(err, ingest.ErrInvalid) {
-		t.Fatal(err)
-	}
-	if _, err := c.ResolveSpan(t.Context(), ingest.Reference{Identity: capture}, ingest.Attribution{}, true); !errors.Is(err, ingest.ErrInvalid) {
-		t.Fatal(err)
+	// With no available admission slots, valid requests reach ErrBusy without I/O.
+	c := &Catalog{}
+	e := ingest.Execution{Tenant: "project", Trace: traceid.Trace{1}, Span: traceid.Span{2}}
+	writer := ingest.Attribution{Owner: ingest.Owner{Run: "run", Instance: "alice"}, SubmittedBy: "collector"}
+	for _, tc := range []struct {
+		id                    ingest.Identity
+		wantSpan, wantCapture error
+	}{
+		{spanID(e), ingest.ErrBusy, ingest.ErrInvalid},
+		{captureID(e), ingest.ErrInvalid, ingest.ErrBusy},
+	} {
+		ref := ingest.Reference{Identity: tc.id, Size: 1}
+		if _, _, err := c.InspectCapture(t.Context(), tc.id, writer); !errors.Is(err, tc.wantCapture) {
+			t.Errorf("InspectCapture kind %v: got %v, want %v", tc.id.Kind, err, tc.wantCapture)
+		}
+		if _, _, err := c.PublishCapture(t.Context(), ref, writer); !errors.Is(err, tc.wantCapture) {
+			t.Errorf("PublishCapture kind %v: got %v, want %v", tc.id.Kind, err, tc.wantCapture)
+		}
+		if _, err := c.ResolveCapture(t.Context(), ref, writer, true); !errors.Is(err, tc.wantCapture) {
+			t.Errorf("ResolveCapture kind %v: got %v, want %v", tc.id.Kind, err, tc.wantCapture)
+		}
+		if _, _, err := c.InspectSpan(t.Context(), tc.id, writer); !errors.Is(err, tc.wantSpan) {
+			t.Errorf("InspectSpan kind %v: got %v, want %v", tc.id.Kind, err, tc.wantSpan)
+		}
+		if _, _, err := c.PublishSpan(t.Context(), ref, writer); !errors.Is(err, tc.wantSpan) {
+			t.Errorf("PublishSpan kind %v: got %v, want %v", tc.id.Kind, err, tc.wantSpan)
+		}
+		if _, err := c.ResolveSpan(t.Context(), ref, writer, true); !errors.Is(err, tc.wantSpan) {
+			t.Errorf("ResolveSpan kind %v: got %v, want %v", tc.id.Kind, err, tc.wantSpan)
+		}
 	}
 }

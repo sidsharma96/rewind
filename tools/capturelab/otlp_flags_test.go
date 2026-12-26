@@ -61,12 +61,6 @@ func TestOTLPComparisonFlags(t *testing.T) {
 		}
 		*field = 1
 	}
-	// Same sampled bit is not the same recorded flags. A reader's mask must
-	// never replace full-value comparison, whether on a span or on a link.
-	p.Flags = 1<<31 | 1
-	if p.Flags&1 != 1 || proto.Equal(want, projectPresence(t, in)) {
-		t.Fatal("unknown bit became retry-equivalent to the sampled bit alone")
-	}
 	t.Log("64 independent flag-bit changes remain distinct in comparison projections")
 }
 

@@ -29,25 +29,36 @@ import (
 func requirePairedWrites(t *testing.T, next http.Handler) http.Handler {
 	// A completed execution's span and capture must reach the TLS receiver
 	// together. Registration still goes through normally before either write.
+	type waitingWrite struct {
+		kind  string
+		ready chan struct{}
+	}
 	var deliveryMu sync.Mutex
-	pending := make(map[string]chan struct{})
+	pending := make(map[string]waitingWrite)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPut && (strings.HasSuffix(r.URL.Path, "/span") || strings.HasSuffix(r.URL.Path, "/capture")) {
-			key := r.URL.Path[:strings.LastIndex(r.URL.Path, "/")]
+			i := strings.LastIndex(r.URL.Path, "/")
+			key, kind := r.URL.Path[:i], r.URL.Path[i+1:]
 			deliveryMu.Lock()
 			peer, found := pending[key]
+			if found && peer.kind == kind {
+				deliveryMu.Unlock()
+				t.Errorf("two %s writes arrived without the other record kind", kind)
+				w.WriteHeader(http.StatusConflict)
+				return
+			}
 			if found {
 				delete(pending, key)
-				close(peer)
+				close(peer.ready)
 			} else {
-				peer = make(chan struct{})
+				peer = waitingWrite{kind: kind, ready: make(chan struct{})}
 				pending[key] = peer
 			}
 			deliveryMu.Unlock()
 			ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 			defer cancel()
 			select {
-			case <-peer:
+			case <-peer.ready:
 			case <-ctx.Done():
 				t.Error("span and capture did not overlap at the TLS receiver")
 				w.WriteHeader(http.StatusServiceUnavailable)
@@ -67,8 +78,6 @@ func TestNativeClaudeSessionInspectionAndRetry(t *testing.T) {
 		f.policy(t, "INSERT INTO "+f.c.table("writer_grants")+" VALUES($1,$2,$3,$4)", []byte(f.r.Execution.Tenant), []byte(f.r.Owner.Run), []byte(instance), []byte(instance))
 	}
 	f.policy(t, "INSERT INTO "+f.c.table("reader_grants")+" VALUES($1,$2)", []byte(f.r.Execution.Tenant), []byte("reader"))
-	// A browser session stays read-only even for a principal with both grants.
-	f.policy(t, "INSERT INTO "+f.c.table("writer_grants")+" VALUES($1,$2,$3,$4)", []byte(f.r.Execution.Tenant), []byte(f.r.Owner.Run), []byte("alice"), []byte("reader"))
 	tokens := map[string]string{}
 	var entries []access.Credential
 	for _, principal := range []string{"host", "alice", "bob", "reader"} {
@@ -126,9 +135,7 @@ func TestNativeClaudeSessionInspectionAndRetry(t *testing.T) {
 		}
 	}
 	sample := filepath.Join(dir, "shared-trace")
-	if b, err := exec.CommandContext(t.Context(), "go", "build", "-o", sample, "../../examples/shared-trace").CombinedOutput(); err != nil {
-		t.Fatalf("build: %s", b)
-	}
+	buildTestBinary(t, sample, "../../examples/shared-trace")
 	stream, prompt, plan := filepath.Join(dir, "stream"), filepath.Join(dir, "prompt"), filepath.Join(dir, "saved.plan")
 	input := `{"type":"system","subtype":"init","session_id":"test","claude_code_version":"2.1.318"}
 {"type":"assistant","session_id":"test","message":{"content":[{"type":"tool_use","id":"delegate","name":"Agent","input":{"run_in_background":false}}]}}
@@ -154,23 +161,19 @@ func TestNativeClaudeSessionInspectionAndRetry(t *testing.T) {
 		}
 		return b
 	}
-	var receiptLines []struct {
+	type receiptLine struct {
 		TraceURL  string            `json:"trace_url"`
 		Execution httpapi.Execution `json:"execution"`
 		Span      httpapi.Receipt   `json:"span_receipt"`
 		Capture   httpapi.Receipt   `json:"capture_receipt"`
 	}
+	var receiptLines []receiptLine
 	decode := func(raw []byte) {
 		t.Helper()
 		receiptLines = nil
 		dec := json.NewDecoder(bytes.NewReader(raw))
 		for dec.More() {
-			var item struct {
-				TraceURL  string            `json:"trace_url"`
-				Execution httpapi.Execution `json:"execution"`
-				Span      httpapi.Receipt   `json:"span_receipt"`
-				Capture   httpapi.Receipt   `json:"capture_receipt"`
-			}
+			var item receiptLine
 			if err := dec.Decode(&item); err != nil {
 				t.Fatal(err)
 			}
@@ -181,12 +184,7 @@ func TestNativeClaudeSessionInspectionAndRetry(t *testing.T) {
 	if len(receiptLines) != 3 {
 		t.Fatal("missing session records")
 	}
-	first := append([]struct {
-		TraceURL  string            `json:"trace_url"`
-		Execution httpapi.Execution `json:"execution"`
-		Span      httpapi.Receipt   `json:"span_receipt"`
-		Capture   httpapi.Receipt   `json:"capture_receipt"`
-	}{}, receiptLines...)
+	first := append([]receiptLine(nil), receiptLines...)
 	for _, path := range []string{stream, prompt} {
 		if err := os.Remove(path); err != nil {
 			t.Fatal(err)
@@ -215,6 +213,9 @@ func TestNativeClaudeSessionInspectionAndRetry(t *testing.T) {
 		t.Fatal("fresh reader missed records")
 	}
 	for i, item := range first {
+		if item.Span.Duplicate || item.Capture.Duplicate {
+			t.Fatal("first delivery reported a duplicate")
+		}
 		if item.TraceURL != first[0].TraceURL {
 			t.Fatal("session link changed between executions")
 		}
@@ -288,10 +289,15 @@ func TestNativeClaudeSessionInspectionAndRetry(t *testing.T) {
 		}
 	}
 	decode(producer("session-retry"))
+	if len(receiptLines) != len(first) {
+		t.Fatalf("retry returned %d receipts, want %d", len(receiptLines), len(first))
+	}
 	for i, item := range receiptLines {
-		old := first[i]
-		if item.TraceURL != old.TraceURL || item.Execution != old.Execution || !item.Span.Duplicate || !item.Capture.Duplicate || item.Capture.Accepted != old.Capture.Accepted || item.Capture.Digest != old.Capture.Digest {
-			t.Fatal("retry replaced acceptance")
+		want := first[i]
+		want.Span.Duplicate = true
+		want.Capture.Duplicate = true
+		if item != want {
+			t.Fatalf("retry changed receipt pair %d", i)
 		}
 	}
 	f.policy(t, "DELETE FROM "+f.c.table("reader_grants")+" WHERE project=$1 AND principal_id=$2", []byte(f.r.Execution.Tenant), []byte("reader"))

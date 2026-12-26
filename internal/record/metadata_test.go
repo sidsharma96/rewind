@@ -86,6 +86,30 @@ func TestMetadataJSONDepthBoundary(t *testing.T) {
 	}
 }
 
+func TestNormalizeOwnedPreservesOverlappingAttributeLists(t *testing.T) {
+	c := testMetadataCodec(t, MetadataLimits{MaxBytes: 4096, MaxWork: 4096, MaxDepth: 64})
+	span := savedFixture()
+	z, b, a := &commonpb.KeyValue{Key: "z"}, &commonpb.KeyValue{Key: "b"}, &commonpb.KeyValue{Key: "a"}
+	attrs := []*commonpb.KeyValue{z, b, a}
+	span.Context.Resource.Attributes = attrs[:2]
+	span.Context.Scope.Attributes = attrs[1:]
+	event := &tracepb.Span_Event{Attributes: attrs[1:2]}
+	span.Metadata.Events = []*tracepb.Span_Event{event, event}
+	packet, err := span.OTLP()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.NormalizeOwned(packet); err != nil {
+		t.Fatal(err)
+	}
+	resource, scope := span.Context.Resource.Attributes, span.Context.Scope.Attributes
+	if len(resource) != 2 || resource[0] != b || resource[1] != z ||
+		len(scope) != 2 || scope[0] != a || scope[1] != b ||
+		len(event.Attributes) != 1 || event.Attributes[0] != b {
+		t.Fatalf("normalization changed membership: resource %v, scope %v, event %v", resource, scope, event.Attributes)
+	}
+}
+
 func TestMetadataCodecIndependentConcurrentRequests(t *testing.T) {
 	c := testMetadataCodec(t, MetadataLimits{MaxBytes: 4096, MaxWork: 4096, MaxDepth: 64})
 	var wg sync.WaitGroup

@@ -252,7 +252,6 @@ func (s *Server) view(w http.ResponseWriter, r *http.Request) {
 				if span.Metadata.Status != nil {
 					switch int32(span.Metadata.Status.Code) {
 					case 0:
-						v.Status = "Unset"
 					case 1:
 						v.Status = "OK"
 					case 2:
@@ -456,7 +455,6 @@ func (s *Server) render(w http.ResponseWriter, r *http.Request, data viewData) {
 	_, _ = w.Write(b.Bytes())
 }
 
-// This is an output projection only; no lesson or saved evidence lives in JS.
 var pageTemplate = template.Must(template.New("view").Funcs(template.FuncMap{
 	"json": func(v any) string { b, _ := json.MarshalIndent(v, "", "  "); return string(b) },
 }).Parse(pageHTML))

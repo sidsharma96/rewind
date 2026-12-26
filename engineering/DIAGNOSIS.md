@@ -34,7 +34,9 @@ The output has six sections:
   code or signal. Unset status is listed as unset, never as success. Unknown status
   and kind numbers are listed.
 - **Identical request bytes**: captures whose request state and bytes have the same
-  SHA-256 digest, grouped by verified owner. Identical bytes are not proof of a retry.
+  SHA-256 digest, grouped by the run and instance in the receipt. A capture
+  receipt supplies both when the span is absent. Items without verified ownership
+  stay out of these groups. Identical bytes are not proof of a retry.
 - **Spans**: every item in producers' reported start order, with a view-local `#n`
   reference, verified owner, reported timing, status, relationships, attributes,
   events and capture bodies.
@@ -136,8 +138,8 @@ reassurance when it was not.
 ## Limits and revisit conditions
 
 The view reads at most 10,000 items and stops at 64 MiB of retained span metadata
-and display text or 8 MiB of output. Each limit is checked after a whole page, so
-retained memory can exceed it by one page. Capture reads are one request per item; latency for large traces
+and display text. The retained-byte check runs after each page, so a read can
+exceed that limit by one page. The 8 MiB output cap includes the cutoff notice. Capture reads are one request per item; latency for large traces
 is unmeasured. Interpretation covers only the two existing capture formats. The view
 adds nothing a reader could not fetch with `trace` and `capture`; it makes gaps
 visible in one place.

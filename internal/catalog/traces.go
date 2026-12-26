@@ -68,7 +68,6 @@ func (c *Catalog) ScanTrace(ctx context.Context, tenant string, trace traceid.Tr
 	if err := rows.Err(); err != nil {
 		return nil, backend("finish trace scan", err)
 	}
-	rows.Close()
 	if err := tx.Commit(ctx); err != nil {
 		return nil, backend("commit trace scan", errors.Join(err, ctx.Err()))
 	}

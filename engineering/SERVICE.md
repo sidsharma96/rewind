@@ -558,7 +558,11 @@ input. This trusted host remains outside an untrusted-code sandbox.
 
 Each model invocation has a 150-second deadline, separate 64 KiB stdout/stderr
 limits and a 250-millisecond pipe-drain bound; the fixed search keeps its previous
-15-second outer deadline. Model stdin is capped at 128 KiB. A CLI budget flag of
+15-second outer deadline. Model stdin is capped at 128 KiB. If the encoded
+input would exceed that limit, the next model receives a `projection_notice`
+and at most the first 4 KiB of each prior output, including each stream before
+Base64 encoding. Text ends at a complete UTF-8 character. The original task,
+query and saved captures stay intact. A CLI budget flag of
 one dollar bounds each invocation according to that CLI's accounting; it is not a
 Rewind billing guarantee. These are example limits, not measured production capacity.
 At most five local plans of at most 1 MiB are read for delivery. Local plans remain

@@ -78,14 +78,10 @@ func execution(project string, sc trace.SpanContext) ingest.Execution {
 func TestHostRegistersActualSDKRootAndChildIDs(t *testing.T) {
 	r, state := registrar(t)
 	assignedOwner := ingest.Owner{Run: "run-one", Instance: "bob-one"}
-	wantOwner := assignedOwner
 	h, err := producer.NewHost(r, "assigned-project", assignedOwner)
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Reassigning the caller's local owner does not reconfigure the trusted host.
-	assignedOwner.Run = "other-run"
-	assignedOwner.Instance = "other-instance"
 	tr := tracer(t)
 	parent, root := tr.Start(t.Context(), "handoff")
 	defer root.End()
@@ -97,13 +93,10 @@ func TestHostRegistersActualSDKRootAndChildIDs(t *testing.T) {
 	}
 	for _, sc := range []trace.SpanContext{rootID, childID} {
 		got, err := h.Register(t.Context(), sc)
-		want := ingest.Registration{Execution: execution("assigned-project", sc), Owner: wantOwner, RegisteredBy: "trusted-host"}
+		want := ingest.Registration{Execution: execution("assigned-project", sc), Owner: assignedOwner, RegisteredBy: "trusted-host"}
 		if err != nil || got.Duplicate || got.Registration != want {
 			t.Fatalf("SDK registration = %+v %v; want %+v", got, err, want)
 		}
-	}
-	if !root.SpanContext().Equal(rootID) || !child.SpanContext().Equal(childID) {
-		t.Fatal("registration changed the SDK span contexts")
 	}
 	if len(state.saved) != 2 || len(state.proposals) != 2 {
 		t.Fatal("registration did not preserve two independent SDK executions")

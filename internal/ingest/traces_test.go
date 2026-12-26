@@ -3,6 +3,7 @@ package ingest
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"reflect"
 	"sort"
@@ -178,7 +179,7 @@ func TestTraceBudgetsAndUnavailablePrefix(t *testing.T) {
 
 func TestTraceFailuresNeverReturnPartialPages(t *testing.T) {
 	broken := errors.New("controlled backend failure")
-	for _, fault := range []string{"deny-empty", "revoke-after-scan", "expiry-commit", "object", "digest", "decode", "ids", "cancel", "deadline"} {
+	for _, fault := range []string{"deny-empty", "revoke-after-scan", "expiry-commit", "object", "digest", "decode", "identity-mismatch", "ids", "cancel", "deadline"} {
 		t.Run(fault, func(t *testing.T) {
 			r, o, m := traceFixture(t, 3)
 			a := addTraceSpan(t, r, m, 20)
@@ -207,7 +208,13 @@ func TestTraceFailuresNeverReturnPartialPages(t *testing.T) {
 				o.changeRead = func(b []byte) []byte { b[0] ^= 1; return b }
 				want = ErrIntegrity
 			case "decode":
-				// Valid reference/digest to invalid saved format must remain an error.
+				malformed := []byte("invalid saved span")
+				b.Reference.Digest = sha256.Sum256(malformed)
+				b.Reference.Size = len(malformed)
+				o.data[ObjectID{b.Reference.Identity.Tenant, b.Reference.Digest}] = malformed
+				m.rows[b.Reference.Identity] = b
+				want = record.ErrEnvelopeInvalid
+			case "identity-mismatch":
 				m.mu.Lock()
 				bad := b
 				bad.Reference.Digest = a.Reference.Digest

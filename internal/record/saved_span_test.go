@@ -6,6 +6,7 @@ import (
 	"math"
 	"testing"
 
+	"github.com/sidsharma96/rewind/internal/traceid"
 	commonpb "go.opentelemetry.io/proto/otlp/common/v1"
 	resourcepb "go.opentelemetry.io/proto/otlp/resource/v1"
 	tracepb "go.opentelemetry.io/proto/otlp/trace/v1"
@@ -80,37 +81,39 @@ func TestSavedSpanPreservesEvidenceAndOwnsOutput(t *testing.T) {
 
 func TestSavedSpanRefusesBatchesAndInvalidGraphs(t *testing.T) {
 	c := savedCodec(t, 32768)
-	for _, change := range []func(*tracepb.TracesData){
-		func(p *tracepb.TracesData) { p.ResourceSpans = append(p.ResourceSpans, p.ResourceSpans[0]) },
-		func(p *tracepb.TracesData) {
-			r := p.ResourceSpans[0]
-			r.ScopeSpans = append(r.ScopeSpans, r.ScopeSpans[0])
-		},
-		func(p *tracepb.TracesData) {
-			s := p.ResourceSpans[0].ScopeSpans[0]
-			s.Spans = append(s.Spans, s.Spans[0])
-		},
-		func(p *tracepb.TracesData) { p.ResourceSpans = nil },
-		func(p *tracepb.TracesData) { p.ResourceSpans[0].ScopeSpans[0].Spans[0].SpanId = make([]byte, 8) },
-		func(p *tracepb.TracesData) { p.ResourceSpans[0].ScopeSpans[0].Spans[0].ParentSpanId = []byte{1} },
-		func(p *tracepb.TracesData) {
-			p.ResourceSpans[0].ScopeSpans[0].Spans[0].Attributes = append(p.ResourceSpans[0].ScopeSpans[0].Spans[0].Attributes, &commonpb.KeyValue{Key: "a"})
-		},
-	} {
-		packet, _ := savedFixture().OTLP()
-		change(packet)
-		// Some malformed inputs are refused by the existing serializer first;
-		// the rest must fail the typed decoder, never select the first span.
-		payload, err := c.metadata.Encode(packet)
-		if err != nil {
-			continue
-		}
-		stored, err := c.envelope.Encode(SpanObject, payload)
+	// Build saved JSON directly so malformed IDs and duplicate keys reach
+	// the decoder even when the encoder would reject them first.
+	const ids = `"traceId":"01010101010101010101010101010101","spanId":"0202020202020202"`
+	const span = `{` + ids + `}`
+	scope := func(spans string) string { return `{"spans":[` + spans + `]}` }
+	resource := func(scopes string) string { return `{"scopeSpans":[` + scopes + `]}` }
+	packet := func(resources string) string { return `{"resourceSpans":[` + resources + `]}` }
+	single := func(s string) string { return packet(resource(scope(s))) }
+	decode := func(payload string) (Span, error) {
+		t.Helper()
+		stored, err := c.envelope.Encode(SpanObject, []byte(payload))
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got, err := c.Decode(stored); err == nil || got != (Span{}) {
-			t.Fatal("invalid saved input exposed a partial span")
+		return c.Decode(stored)
+	}
+	if _, err := decode(single(span)); err != nil {
+		t.Fatal("valid saved span refused", err)
+	}
+	for _, tc := range []struct {
+		name, payload string
+		want          error
+	}{
+		{"resources", packet(resource(scope(span)) + "," + resource(scope(span))), ErrSavedSpan},
+		{"scopes", packet(resource(scope(span) + "," + scope(span))), ErrSavedSpan},
+		{"spans", single(span + "," + span), ErrSavedSpan},
+		{"empty", packet(""), ErrSavedSpan},
+		{"zero span ID", single(`{"traceId":"01010101010101010101010101010101","spanId":"0000000000000000"}`), traceid.ErrInvalid},
+		{"short parent ID", single(`{` + ids + `,"parentSpanId":"01"}`), ErrMetadataInvalid},
+		{"duplicate key", single(`{` + ids + `,"attributes":[{"key":"a"},{"key":"a"}]}`), ErrDuplicateAttribute},
+	} {
+		if got, err := decode(tc.payload); !errors.Is(err, tc.want) || got != (Span{}) {
+			t.Fatalf("%s: got %v, %v, want no span and %v", tc.name, got, err, tc.want)
 		}
 	}
 	ended, _ := savedFixture().DeclareEnded()

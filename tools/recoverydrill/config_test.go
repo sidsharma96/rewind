@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -290,10 +291,7 @@ func TestConfigurationTokensStayBoundToNamedPrincipals(t *testing.T) {
 	}
 	for _, swap := range []bool{false, true} {
 		candidate := w
-		candidate.Tokens = make(map[string]string, len(w.Tokens))
-		for principal, token := range w.Tokens {
-			candidate.Tokens[principal] = token
-		}
+		candidate.Tokens = maps.Clone(w.Tokens)
 		candidate.Tokens["alice"] = w.Tokens["bob"]
 		if swap {
 			candidate.Tokens["bob"] = w.Tokens["alice"]

@@ -43,7 +43,7 @@ func NewLifetime(payloadExpiresAt time.Time, markerWindow time.Duration) (Lifeti
 	}
 	expires := payloadExpiresAt.UTC()
 	until := expires.Add(markerWindow)
-	if !until.After(expires) || until.Sub(expires) != markerWindow {
+	if until.IsZero() || !until.After(expires) || until.Sub(expires) != markerWindow {
 		return Lifetime{}, ErrInvalid
 	}
 	return Lifetime{payloadExpiresAt: expires, markerUntil: until}, nil

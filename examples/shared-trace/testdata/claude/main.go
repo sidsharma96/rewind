@@ -39,6 +39,9 @@ func main() {
 	case strings.Contains(system, "Choose exactly one"):
 		label = "choose"
 		result = `{"query":"failure","reason":"Exercise a complete failed search"}`
+		if string(mode) == "large" {
+			result = `{"query":"large","reason":"Report the bounded output"}`
+		}
 		if string(mode) == "evidence" {
 			result = `{"query":"ContainerRestartRules","reason":"Inspect a saved source passage"}`
 		}
@@ -68,6 +71,10 @@ func main() {
 	failed := string(mode) == "failed" && label == "choose"
 	if string(mode) == "invalid" && label == "choose" {
 		result = "not query JSON"
+	}
+	if string(mode) == "case-variant" && label == "choose" {
+		fmt.Printf(`{"is_error":true,"IS_ERROR":false,"result":%q}`, result)
+		return
 	}
 	if string(mode) == "outer" && label == "choose" {
 		fmt.Print("not CLI JSON")

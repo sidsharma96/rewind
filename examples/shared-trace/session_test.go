@@ -80,6 +80,7 @@ func TestSessionCapturePairsByIDAndPreservesSource(t *testing.T) {
 
 func TestSessionRefusesAmbiguousOrIncompleteStreams(t *testing.T) {
 	raw := string(sessionFixture())
+	notification := `{"type":"rate_limit_event","session_id":"s"}` + strings.Repeat(" ", 64<<10) + "\n"
 	cases := map[string]string{
 		"version":           strings.Replace(raw, "2.1.318", "2.1.319", 1),
 		"session":           strings.Replace(raw, `"session_id":"s"`, `"session_id":"other"`, 1),
@@ -94,11 +95,11 @@ func TestSessionRefusesAmbiguousOrIncompleteStreams(t *testing.T) {
 		"null error":        strings.Replace(raw, `"is_error":true`, `"is_error":null`, 1),
 		"nesting":           strings.Replace(raw, `"id":"read-ok","name":"Read"`, `"id":"read-ok","name":"Agent"`, 1),
 		"duplicate result":  strings.Replace(raw, `"tool_use_id":"read-ok"`, `"tool_use_id":"read-bad"`, 1),
-		"duplicate key":     strings.Replace(raw, `"id":"read-ok"`, `"id":"read-ok","id":"read-bad"`, 1),
+		"duplicate key":     strings.Replace(raw, `"id":"read-ok"`, `"id":"read-ok","id":"read-ok"`, 1),
 		"unsupported block": strings.Replace(raw, `"type":"tool_use"`, `"type":"server_tool_use"`, 1),
 		"after result":      raw + `{"type":"system","subtype":"task_updated","session_id":"s"}` + "\n",
 		"line cap":          strings.Repeat(" ", sessionLineLimit) + raw,
-		"stream cap":        strings.Repeat(" ", sessionLimit) + raw,
+		"stream cap":        strings.Replace(raw, "\n", "\n"+strings.Repeat(notification, 64), 1),
 	}
 	for name, input := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -195,5 +196,25 @@ func TestSessionInvalidPlanLeavesNoFile(t *testing.T) {
 	}
 	if _, err := os.Lstat(planFile); !os.IsNotExist(err) {
 		t.Fatal("refused session left an unusable plan")
+	}
+}
+
+func TestSessionUsesExactCLIKeysAndKeepsUnknownMetadata(t *testing.T) {
+	raw := strings.NewReplacer(
+		`"is_error":true`, `"is_error":true,"IS_ERROR":false`,
+		`"is_error":false`, `"is_error":false,"IS_ERROR":true,"metadata":123`,
+		`"run_in_background":false`, `"run_in_background":false,"RUN_IN_BACKGROUND":true`,
+		`"type":"assistant"`, `"type":"assistant","Type":"unknown"`,
+	).Replace(string(sessionFixture()))
+	calls, final, failed, err := parseSession([]byte(raw))
+	if err != nil || len(calls) != 3 || !calls[1].failed || failed {
+		t.Fatal("case variants changed the selected CLI evidence", err)
+	}
+	if !bytes.Contains(calls[1].response, []byte(`"IS_ERROR":false`)) || !bytes.Contains(final, []byte(`"metadata":123`)) {
+		t.Fatal("discarded unknown CLI metadata")
+	}
+	missing := strings.Replace(string(sessionFixture()), `"result":"Final`, `"Result":"Final`, 1)
+	if _, _, _, err := parseSession([]byte(missing)); err == nil {
+		t.Fatal("case variant supplied a missing required result")
 	}
 }

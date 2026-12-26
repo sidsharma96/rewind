@@ -4,30 +4,17 @@ import (
 	"fmt"
 	commonpb "go.opentelemetry.io/proto/otlp/common/v1"
 	"math/rand/v2"
-	"slices"
-	"strings"
 	"testing"
 )
 
-func metadataKeyFixture(n int, shape string) []*commonpb.KeyValue {
+func metadataKeyFixture(n int, shuffle bool) []*commonpb.KeyValue {
 	in := make([]*commonpb.KeyValue, n)
 	for i := range in {
-		prefix := ""
-		if shape == "prefix" {
-			prefix = strings.Repeat("shared-prefix-", 16)
-		}
-		in[i] = &commonpb.KeyValue{Key: fmt.Sprintf("%skey-%06d", prefix, i), Value: &commonpb.AnyValue{Value: &commonpb.AnyValue_IntValue{IntValue: int64(i)}}}
+		in[i] = &commonpb.KeyValue{Key: fmt.Sprintf("key-%06d", i), Value: &commonpb.AnyValue{Value: &commonpb.AnyValue_IntValue{IntValue: int64(i)}}}
 	}
-	switch shape {
-	case "reverse":
-		slices.Reverse(in)
-	case "random", "prefix":
+	if shuffle {
 		r := rand.New(rand.NewPCG(17, 29))
 		r.Shuffle(n, func(i, j int) { in[i], in[j] = in[j], in[i] })
-	case "nearly":
-		if n > 2 {
-			in[n/2], in[n/2+1] = in[n/2+1], in[n/2]
-		}
 	}
 	return in
 }
@@ -48,10 +35,7 @@ func BenchmarkOTLPRepeatedKeys(b *testing.B) {
 		for _, shape := range []string{"sorted", "random", "first-repeat", "last-repeat"} {
 			for _, strategy := range []string{"set", "pairwise"} {
 				b.Run(fmt.Sprintf("%d/%s/%s", n, shape, strategy), func(b *testing.B) {
-					attrs := metadataKeyFixture(n, "random")
-					if shape == "sorted" {
-						attrs = metadataKeyFixture(n, "sorted")
-					}
+					attrs := metadataKeyFixture(n, shape != "sorted")
 					if shape == "first-repeat" {
 						attrs[1] = attrs[0]
 					} else if shape == "last-repeat" {

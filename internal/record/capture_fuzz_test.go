@@ -15,14 +15,14 @@ func FuzzCaptureDecode(f *testing.F) {
 		f.Add(b)
 	}
 	f.Add([]byte{})
-	f.Fuzz(func(t *testing.T, stored []byte) {
-		if len(stored) > 8192 {
+	f.Fuzz(func(t *testing.T, input []byte) {
+		if len(input) > 8192 {
 			t.Skip()
 		}
-		before := bytes.Clone(stored)
+		stored := bytes.Clone(input)
 		c := captureCodec(t, 32768)
 		v, err := c.Decode(stored)
-		if !bytes.Equal(stored, before) {
+		if !bytes.Equal(stored, input) {
 			t.Fatal("decoder mutated input")
 		}
 		if err != nil {

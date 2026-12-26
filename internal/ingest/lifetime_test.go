@@ -56,6 +56,7 @@ func TestLifetimeRejectsUnspecifiedValues(t *testing.T) {
 		window  time.Duration
 	}{
 		{time.Time{}, DefaultMarkerWindow},
+		{time.Time{}.Add(-time.Hour), time.Hour},
 		{expires, 0},
 		{expires, -time.Hour},
 	} {
@@ -80,7 +81,6 @@ type lifetimeCatalog struct {
 	id       Identity
 	lifetime Lifetime
 	now      time.Time
-	calls    int
 	saveErr  error // injected failure before saving expiry
 	replyErr error // injected failure after saving expiry, before confirming it
 }
@@ -111,17 +111,8 @@ func (c *lifetimeCatalog) expired(ctx context.Context, id Identity) (bool, error
 	return c.lifetime.Expired(), nil
 }
 
-func (c *lifetimeCatalog) CheckWrite(ctx context.Context, id Identity, a Attribution) error {
-	c.calls++
-	return c.modelCatalog.CheckWrite(ctx, id, a)
-}
-func (c *lifetimeCatalog) Publish(ctx context.Context, ref Reference, a Attribution) (Receipt, error) {
-	c.calls++
-	return c.modelCatalog.Publish(ctx, ref, a)
-}
-func (c *lifetimeCatalog) Lookup(ctx context.Context, id Identity, principal string) (Receipt, error) {
-	c.calls++
-	return c.modelCatalog.Lookup(ctx, id, principal)
+func (c *lifetimeCatalog) calls() int64 {
+	return c.lookups.Load() + c.publications.Load()
 }
 
 func newLifetimeCatalog(t *testing.T, catalog *modelCatalog, lifetime Lifetime) *lifetimeCatalog {
@@ -197,14 +188,14 @@ func TestRetainedExpiredIdentityRefusesRetryAndRead(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	calls, creates, reads := c.calls, o.creates.Load(), o.reads.Load()
+	calls, creates, reads := c.calls(), o.creates.Load(), o.reads.Load()
 	if _, err := untrusted.Write(t.Context(), c.id, data); !errors.Is(err, denied) {
 		t.Fatalf("denied expired write=%v", err)
 	}
 	if _, err := untrusted.Read(t.Context(), c.id); !errors.Is(err, denied) {
 		t.Fatalf("denied expired read=%v", err)
 	}
-	if c.calls != calls || o.creates.Load() != creates || o.reads.Load() != reads {
+	if c.calls() != calls || o.creates.Load() != creates || o.reads.Load() != reads {
 		t.Fatal("unauthorized expiry request reached storage")
 	}
 }
@@ -247,15 +238,15 @@ func testExpiryCheck(t *testing.T, duringUpload bool) {
 		delete(o.data, ObjectID{Tenant: c.id.Tenant, Digest: r.Reference.Digest})
 		o.mu.Unlock()
 	}
-	creates, calls := o.creates.Load(), c.calls
+	creates, calls := o.creates.Load(), c.calls()
 	if _, err := s.Write(t.Context(), c.id, data); !errors.Is(err, ErrExpired) || errors.Is(err, ErrUncertain) {
 		t.Fatalf("expired retry=%v", err)
 	}
 	if duringUpload {
-		if o.creates.Load() != creates+1 || o.count() != 2 || c.calls != calls+2 {
+		if o.creates.Load() != creates+1 || o.count() != 2 || c.calls() != calls+2 {
 			t.Fatal("expiry after preliminary check did not reach final refusal with an orphan")
 		}
-	} else if o.creates.Load() != creates || o.count() != 0 || c.calls != calls+1 {
+	} else if o.creates.Load() != creates || o.count() != 0 || c.calls() != calls+1 {
 		t.Fatal("known expired identity reached upload or publication")
 	}
 	if ref := catalog.rows[c.id]; ref != r {

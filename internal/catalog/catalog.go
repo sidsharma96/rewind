@@ -106,6 +106,8 @@ func backend(op string, err error) error {
 	return &backendError{op, err}
 }
 
+var errUnsafePrimary = errors.New("writable primary with fsync enabled required")
+
 // begin enforces minimum PostgreSQL commit prerequisites; remote placement and
 // failover policy still belong to the operator. Never rely on a caller's
 // synchronous_commit setting, which could acknowledge before local WAL flush.
@@ -119,7 +121,7 @@ func begin(ctx context.Context, pool *pgxpool.Pool) (pgx.Tx, error) {
 	var commitLevel string
 	err = tx.QueryRow(ctx, "SELECT current_setting('fsync')='on' AND NOT pg_is_in_recovery() AND current_setting('transaction_read_only')='off', current_setting('synchronous_commit')").Scan(&durable, &commitLevel)
 	if err == nil && !durable {
-		err = errors.New("writable primary with fsync enabled required")
+		err = errUnsafePrimary
 	}
 	if err == nil && commitLevel != "on" && commitLevel != "remote_apply" {
 		_, err = tx.Exec(ctx, "SET LOCAL synchronous_commit TO on")
@@ -140,16 +142,8 @@ func rollback(tx pgx.Tx) error {
 	return err
 }
 func validRegistration(r ingest.Registration) bool {
-	if !r.Execution.Trace.Valid() || !r.Execution.Span.Valid() {
-		return false
-	}
-	// The remaining opaque identity bytes need not be valid UTF-8.
-	for _, s := range []string{r.Execution.Tenant, r.Owner.Run, r.Owner.Instance, r.RegisteredBy} {
-		if s == "" || len(s) > 256 {
-			return false
-		}
-	}
-	return true
+	// Opaque identity bytes need not be valid UTF-8.
+	return validExecution(r.Execution) && validID(r.Owner.Run) && validID(r.Owner.Instance) && validID(r.RegisteredBy)
 }
 
 // RegisterOwnership checks current creator permission and both affected runs

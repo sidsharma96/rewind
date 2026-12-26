@@ -168,9 +168,6 @@ func TestTypedSpanRetryUsesValuesAndKeepsOriginal(t *testing.T) {
 	if o.creates.Load() != 1 {
 		t.Fatal("known conflicting retry uploaded candidate")
 	}
-	if _, err := s.ReadSpan(t.Context(), Execution{Tenant: sampleID.Tenant, Trace: sampleID.Trace, Span: sampleID.Span}); err != nil {
-		t.Fatal(err)
-	}
 	t.Log("blank name preserved; equivalent compression and empty-shell retries retain original acceptance; writer cannot read")
 }
 

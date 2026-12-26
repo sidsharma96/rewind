@@ -40,7 +40,6 @@ func TestSessionExpiryLogoutAndReadOnlyAuthority(t *testing.T) {
 		t.Fatal(err)
 	}
 	f := newAuthorizerFixture(t)
-	f.permissions.writer.SubmittedBy = "collector"
 	if _, err := f.authorizer.AuthorizeRead(ctx, "project"); err != nil {
 		t.Fatal(err)
 	}

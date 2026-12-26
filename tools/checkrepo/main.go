@@ -22,7 +22,10 @@ func main() {
 }
 
 func forbidden(name string) bool {
-	for _, prefix := range []string{"docs", ".claude", ".tools", "review", ".wrangler", "scripts/utils", "bin", "__pycache__"} {
+	if name == ".entire/.gitignore" {
+		return false
+	}
+	for _, prefix := range []string{"AGENTS.md", "agents", ".codex", ".entire", "docs", ".claude", ".tools", "review", ".wrangler", "scripts/utils", "bin", "__pycache__"} {
 		if name == prefix || strings.HasPrefix(name, prefix+"/") {
 			return true
 		}

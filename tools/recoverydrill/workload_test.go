@@ -86,6 +86,9 @@ func nativeDrill(t *testing.T) drillFixture {
 		t.Fatal("open dedicated fixture catalog failed")
 	}
 	t.Cleanup(pool.Close)
+	if err := installSchema(t.Context(), cfg, pool); err != nil {
+		t.Fatal("dedicated fixture schema installation failed")
+	}
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
@@ -93,10 +96,10 @@ func nativeDrill(t *testing.T) drillFixture {
 			t.Error("remove owned drill schema failed")
 		}
 	})
-	if err := setup(t.Context(), cfg, pool); err != nil {
+	if err := grantAccess(t.Context(), cfg, pool); err != nil {
 		t.Fatal("dedicated fixture setup failed")
 	}
-	if err := setup(t.Context(), cfg, pool); err == nil {
+	if err := installSchema(t.Context(), cfg, pool); err == nil {
 		t.Fatal("setup reused an existing schema")
 	}
 	f := drillFixture{pool: pool, c: c, objects: &memoryObjects{data: make(map[ingest.ObjectID][]byte)}}
@@ -201,14 +204,23 @@ func TestNativeDrillPhasesReadBothBeforeRetry(t *testing.T) {
 		if err := read(t.Context(), cfg, s, &output); err != nil {
 			t.Fatal(err)
 		}
-		recovered[i] = receipts(t, events(t, output.Bytes()), "recovered")
+		rows := events(t, output.Bytes())
+		recovered[i] = receipts(t, rows, "recovered")
 		if len(recovered[i]) != 6 || s.objects.snapshot() != (objectMethods{Reads: 7}) {
 			t.Fatal("fresh read changed record count or object calls")
 		}
-		for _, row := range events(t, output.Bytes()) {
-			if row.Type == "denied" && (row.Methods == nil || *row.Methods != (objectMethods{})) {
-				t.Fatal("denied read used object operations")
+		missing := map[string]bool{"trace": true, "known-result": true}
+		for _, row := range rows {
+			if row.Type != "denied" {
+				continue
 			}
+			if !missing[row.Phase] || row.Trace != cfg.Trace || row.Methods == nil || *row.Methods != (objectMethods{}) {
+				t.Fatalf("unexpected, duplicate or nonzero denial for %q", row.Phase)
+			}
+			delete(missing, row.Phase)
+		}
+		if len(missing) != 0 {
+			t.Fatalf("missing read denials: %v", missing)
 		}
 	}
 	for key, expected := range ackRows {
@@ -282,19 +294,31 @@ func TestGuardRejectsWrongActualDatabase(t *testing.T) {
 		t.Fatal("construct wrong-database test pool failed")
 	}
 	defer pool.Close()
-	if err := guardDatabase(t.Context(), pool); err == nil {
-		t.Fatal("actual database identity was not checked")
+	var ready bool
+	if err := pool.QueryRow(t.Context(), "SELECT current_database()='postgres' AND current_user='rewind_drill' AND current_setting('fsync')='on' AND NOT pg_is_in_recovery() AND current_setting('transaction_read_only')='off'").Scan(&ready); err != nil || !ready {
+		t.Fatal("wrong-database fixture must connect with the drill role to a writable durable postgres database")
+	}
+	if err := guardDatabase(t.Context(), pool); !errors.Is(err, errDatabaseRefused) {
+		t.Fatal("expected a database identity refusal")
 	}
 }
 
 func TestRunRefusesUnknownAndIncompatibleArguments(t *testing.T) {
-	for _, args := range [][]string{
-		nil, {"-phase", "drop", "-config", "synthetic"}, {"-phase", "read", "-config", "synthetic", "-withhold-final-ack"},
-		{"-phase", "setup", "-config", "synthetic", "-out-dir", "unused"}, {"-phase", "prepare", "-config", "synthetic", "extra"},
+	for _, tc := range []struct {
+		args []string
+		want error
+	}{
+		{nil, errArguments},
+		{[]string{"-phase", "read"}, errArguments},
+		{[]string{"-phase", "read", "-config", "synthetic", "-unknown"}, errArguments},
+		{[]string{"-phase", "drop", "-config", "synthetic"}, errUnknownPhase},
+		{[]string{"-phase", "read", "-config", "synthetic", "-withhold-final-ack"}, errArguments},
+		{[]string{"-phase", "setup", "-config", "synthetic", "-out-dir", "unused"}, errArguments},
+		{[]string{"-phase", "read", "-config", "synthetic", "extra"}, errArguments},
 	} {
 		var out, diagnostics bytes.Buffer
-		if err := run(t.Context(), args, &out, &diagnostics); err == nil || out.Len() != 0 || diagnostics.Len() != 0 {
-			t.Fatal("invalid arguments reached work or exposed diagnostics")
+		if err := run(t.Context(), tc.args, &out, &diagnostics); !errors.Is(err, tc.want) || out.Len() != 0 || diagnostics.Len() != 0 {
+			t.Fatalf("args %v: want %v without output, got %v", tc.args, tc.want, err)
 		}
 	}
 	// Configuration errors never echo a token, DSN or provider error text.

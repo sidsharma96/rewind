@@ -30,6 +30,7 @@ func TestCredentialConfiguration(t *testing.T) {
 	now := time.Unix(100, 0)
 	clock := func() time.Time { return now }
 	valid := credentialFixture(strings.Repeat("a", 64), "alice", now.Add(time.Hour))
+	other := credentialFixture(strings.Repeat("b", 64), "bob", valid.ExpiresAt)
 	for _, tc := range []struct {
 		name    string
 		maximum int
@@ -38,7 +39,7 @@ func TestCredentialConfiguration(t *testing.T) {
 	}{
 		{"zero maximum", 0, []Credential{valid}, clock},
 		{"negative maximum", -1, nil, clock},
-		{"over bound", 1, []Credential{valid, valid}, clock},
+		{"over bound", 1, []Credential{valid, other}, clock},
 		{"nil clock", 1, []Credential{valid}, nil},
 		{"zero digest", 1, []Credential{{Principal: "alice", ExpiresAt: valid.ExpiresAt}}, clock},
 		{"empty principal", 1, []Credential{{Digest: valid.Digest, ExpiresAt: valid.ExpiresAt}}, clock},

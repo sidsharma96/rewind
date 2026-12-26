@@ -1463,8 +1463,11 @@ Store's separate byte snapshot under this metadata decision.
 
 `record.MetadataCodec.NormalizeOwned` validates unknown fields and configured
 traversal bounds over the entire graph before any mutation, so refusal cannot
-leave a half-reordered message. A bounded second walk sorts only known keyed
-collections. This is not integrated with acceptance. Repeated keys within one
+leave a half-reordered message. Before sorting, it records the addresses of keyed
+fields and their slice elements. When two lists overlap, it copies one list of
+pointers before either is sorted. Each list keeps its original members, and
+disjoint lists keep their backing arrays. The temporary tables and copies use
+space proportional to the number of fields and attribute slots visited. Repeated keys within one
 collection must be refused, including identical values, before any reordering or
 JSON encoding. This covers the same six keyed container types and nested maps;
 reusing a key in a different collection is allowed. Case-distinct keys remain
@@ -1501,7 +1504,7 @@ in this metadata operation. A failed later encoding publishes nothing. Revisit t
 sort strategy if measured final workloads or the Go implementation change.
 
 The independent insertion-sort oracle checks all keyed container paths and nested
-maps while preserving ordered sequences and original pair pointers/backing arrays.
+maps while preserving ordered sequences, pair pointers and disjoint backing arrays.
 Tests cover explicit caller cloning, fresh decoder ownership, shared internal
 references and non-mutating refusal for unsupported fields, oversize and cycles.
 Fuzzed permutations must reach the same unique-key reference result. Duplicate

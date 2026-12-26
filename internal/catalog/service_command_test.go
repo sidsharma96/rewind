@@ -25,6 +25,55 @@ import (
 	"github.com/sidsharma96/rewind/internal/record"
 )
 
+// The caller installs any delivery faults before starting TLS.
+func newCommandServer(t *testing.T, spans *ingest.Spans, credentials *access.Credentials, sessions *access.Sessions, registrar *ingest.Registrar) (*httptest.Server, string) {
+	t.Helper()
+	envelope, err := record.NewEnvelopeCodec(record.EnvelopeLimits{MaxStoredBytes: 4096, MaxExpandedBytes: 4096}, record.DefaultCompressionPolicy())
+	if err != nil {
+		t.Fatal(err)
+	}
+	codec, err := record.NewCaptureCodec(record.CaptureLimits{MaxMetadataBytes: 512, MaxBodyBytes: 2048}, envelope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	captures, err := ingest.NewCaptures(spans, codec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Two candidates per page forces the command to follow continuations.
+	reader, err := ingest.NewTraceReader(spans, ingest.TraceLimits{MaxCandidates: 2, MaxStoredBytes: 16384, OperationTimeout: 5 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewUnstartedServer(nil)
+	origin := "https://" + server.Listener.Addr().String()
+	handler, err := httpapi.New(origin, httpapi.Limits{MaxActive: 4, MaxLoginActive: 1, MaxRequestBytes: 1 << 20, MaxResponseBytes: 1 << 20, Timeout: 5 * time.Second}, credentials, sessions, registrar, spans, captures, reader, nativeMetadataCodec(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	server.Config.Handler = handler
+	return server, origin
+}
+
+// Only the copy may be removed to verify retry without the operator's executable.
+func copyTestBinary(t *testing.T, from, to string, maxBytes int64) {
+	t.Helper()
+	in, err := os.Open(from)
+	if err != nil {
+		t.Fatal("selected executable unavailable")
+	}
+	out, err := os.OpenFile(to, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0700)
+	if err != nil {
+		_ = in.Close()
+		t.Fatal(err)
+	}
+	n, copyErr := io.Copy(out, io.LimitReader(in, maxBytes+1))
+	readErr, closeErr := in.Close(), out.Close()
+	if copyErr != nil || readErr != nil || closeErr != nil || n > maxBytes {
+		t.Fatal("copy selected executable failed")
+	}
+}
+
 func TestNativeConcordanceCommandCapture(t *testing.T) {
 	f := database(t)
 	f.seed(t, f.r)
@@ -68,28 +117,8 @@ func TestNativeConcordanceCommandCapture(t *testing.T) {
 	objects := httptest.NewServer(peer)
 	t.Cleanup(objects.Close)
 	spans := nativeSpans(t, f.c, objects, auth, 32768)
-	envelope, err := record.NewEnvelopeCodec(record.EnvelopeLimits{MaxStoredBytes: 4096, MaxExpandedBytes: 4096}, record.DefaultCompressionPolicy())
-	if err != nil {
-		t.Fatal(err)
-	}
-	codec, err := record.NewCaptureCodec(record.CaptureLimits{MaxMetadataBytes: 512, MaxBodyBytes: 2048}, envelope)
-	if err != nil {
-		t.Fatal(err)
-	}
-	captures, err := ingest.NewCaptures(spans, codec)
-	if err != nil {
-		t.Fatal(err)
-	}
-	reader, err := ingest.NewTraceReader(spans, ingest.TraceLimits{MaxCandidates: 2, MaxStoredBytes: 16384, OperationTimeout: 5 * time.Second})
-	if err != nil {
-		t.Fatal(err)
-	}
-	server := httptest.NewUnstartedServer(nil)
-	origin := "https://" + server.Listener.Addr().String()
-	handler, err := httpapi.New(origin, httpapi.Limits{MaxActive: 4, MaxLoginActive: 1, MaxRequestBytes: 1 << 20, MaxResponseBytes: 1 << 20, Timeout: 5 * time.Second}, credentials, sessions, registrar, spans, captures, reader, nativeMetadataCodec(t))
-	if err != nil {
-		t.Fatal(err)
-	}
+	server, origin := newCommandServer(t, spans, credentials, sessions, registrar)
+	handler := server.Config.Handler
 	var drop atomic.Bool
 	var dropped atomic.Bool
 	server.Config.Handler = requirePairedWrites(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -120,35 +149,14 @@ func TestNativeConcordanceCommandCapture(t *testing.T) {
 	if err := os.WriteFile(ca, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw}), 0600); err != nil {
 		t.Fatal(err)
 	}
-	build := func(output, source string) {
-		t.Helper()
-		cmd := exec.CommandContext(t.Context(), "go", "build", "-o", output, source)
-		if data, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("build test executable: %s", data)
-		}
-	}
 	sample, cli, tool := filepath.Join(dir, "shared-trace"), filepath.Join(dir, "rewind"), filepath.Join(dir, "concordance")
-	build(sample, "../../examples/shared-trace")
-	build(cli, "../../cmd/rewind")
+	buildTestBinary(t, sample, "../../examples/shared-trace")
+	buildTestBinary(t, cli, "../../cmd/rewind")
 	actual := os.Getenv("REWIND_TEST_CONCORDANCE_BIN")
 	if actual == "" {
-		build(tool, "../../examples/shared-trace/testdata/concordance")
+		buildTestBinary(t, tool, "../../examples/shared-trace/testdata/concordance")
 	} else {
-		// Copy the explicitly provided tool; never rename/remove the operator's binary.
-		in, err := os.Open(actual)
-		if err != nil {
-			t.Fatal("explicit Concordance executable unavailable")
-		}
-		out, err := os.OpenFile(tool, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0700)
-		if err != nil {
-			_ = in.Close()
-			t.Fatal(err)
-		}
-		n, copyErr := io.Copy(out, io.LimitReader(in, (128<<20)+1))
-		readErr, closeErr := in.Close(), out.Close()
-		if copyErr != nil || readErr != nil || closeErr != nil || n > 128<<20 {
-			t.Fatal("copy explicit Concordance executable failed")
-		}
+		copyTestBinary(t, actual, tool, 128<<20)
 	}
 	example := func(role, writer, plan string, args ...string) ([]byte, error) {
 		all := []string{"--role", role, "--endpoint", origin, "--ca-file", ca, "--host-token-file", filepath.Join(dir, "host"), "--token-file", filepath.Join(dir, writer), "--project", f.r.Execution.Tenant, "--run", f.r.Owner.Run, "--plan-file", plan}
@@ -226,7 +234,7 @@ func TestNativeConcordanceCommandCapture(t *testing.T) {
 	var receipt struct {
 		Receipt httpapi.Receipt `json:"receipt"`
 	}
-	if json.Unmarshal(runCLI("playback", "--span", bob.Span, "--out", responsePath), &receipt) != nil || receipt.Receipt.Instance != httpapi.Opaque("bob") {
+	if json.Unmarshal(runCLI("playback", "--span", bob.Span, "--out", responsePath), &receipt) != nil || receipt.Receipt.Duplicate || receipt.Receipt.Instance != httpapi.Opaque("bob") {
 		t.Fatal("playback lost Bob's original acceptance")
 	}
 	body, err := os.ReadFile(responsePath)
@@ -261,8 +269,9 @@ func TestNativeConcordanceCommandCapture(t *testing.T) {
 	if err != nil || json.Unmarshal(data, &retried) != nil || peer.snapshot() != before {
 		t.Fatal("plan retry reran tool or used object I/O")
 	}
-	retried.Capture.Duplicate = false
-	if retried.Capture != receipt.Receipt {
+	want := receipt.Receipt
+	want.Duplicate = true
+	if retried.Capture != want {
 		t.Fatal("retry changed original acceptance")
 	}
 	f.policy(t, "DELETE FROM "+f.c.table("reader_grants"))

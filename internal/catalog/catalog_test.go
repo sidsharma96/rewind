@@ -36,9 +36,7 @@ func database(t *testing.T) fixture {
 	cfg.MaxConns = 8
 	cfg.ConnConfig.RuntimeParams["statement_timeout"] = "8000"
 	token := make([]byte, 12)
-	if _, err = rand.Read(token); err != nil {
-		t.Fatal(err)
-	}
+	rand.Read(token)
 	schema := "rewind_test_" + hex.EncodeToString(token)
 	cfg.ConnConfig.RuntimeParams["application_name"] = schema
 	pool, err := pgxpool.NewWithConfig(t.Context(), cfg)
@@ -386,8 +384,11 @@ func TestBackendErrorRedactionAndClassification(t *testing.T) {
 	if _, err := New(nil, "owned", Limits{1, time.Second}); !errors.Is(err, ingest.ErrInvalid) {
 		t.Fatal("nil pool accepted")
 	}
-	if err := Install(t.Context(), nil, "public; DROP SCHEMA public"); !errors.Is(err, ingest.ErrInvalid) {
-		t.Fatal("invalid setup accepted")
+	if err := Install(t.Context(), nil, "owned"); !errors.Is(err, ingest.ErrInvalid) {
+		t.Fatal("nil installation pool accepted")
+	}
+	if err := Install(t.Context(), &pgxpool.Pool{}, "public; DROP SCHEMA public"); !errors.Is(err, ingest.ErrInvalid) {
+		t.Fatal("malformed schema name accepted")
 	}
 }
 
@@ -478,15 +479,24 @@ func TestUnsafeServerRefusesTransactions(t *testing.T) {
 	if dsn == "" {
 		t.Skip("separate fsync=off disposable server not supplied")
 	}
-	pool, err := pgxpool.New(t.Context(), dsn)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	pool, err := pgxpool.New(ctx, dsn)
 	if err != nil {
 		t.Fatal("open unsafe test pool failed")
 	}
 	defer pool.Close()
-	tx, err := begin(t.Context(), pool)
+	var unsafe bool
+	if err := pool.QueryRow(ctx, "SELECT current_setting('fsync')='off' AND NOT pg_is_in_recovery() AND current_setting('transaction_read_only')='off'").Scan(&unsafe); err != nil || !unsafe {
+		t.Fatal("test requires a reachable writable primary with fsync disabled")
+	}
+	tx, err := begin(ctx, pool)
 	if err == nil {
 		rollback(tx)
 		t.Fatal("unsafe server accepted")
+	}
+	if !errors.Is(err, errUnsafePrimary) {
+		t.Fatal("transaction failed for a reason other than the unsafe primary")
 	}
 	if pool.Stat().AcquiredConns() != 0 {
 		t.Fatal("rejected transaction was not released")

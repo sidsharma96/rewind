@@ -34,11 +34,7 @@ func presenceFixture(mask uint8) *tracepb.TracesData {
 
 func projectPresence(t testing.TB, in *tracepb.TracesData) *tracepb.TracesData {
 	t.Helper()
-	view, err := spanrecord.SpanAt(in, 0, 0, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	out, err := spanComparisonProjection(view)
+	out, err := spanComparisonProjection(comparisonView(t, in))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -217,10 +213,7 @@ func TestOTLPComparisonRefusesBeforeCopy(t *testing.T) {
 			r := in.ResourceSpans[0]
 			s := r.ScopeSpans[0]
 			p := s.Spans[0]
-			view, err := spanrecord.SpanAt(in, 0, 0, 0)
-			if err != nil {
-				t.Fatal(err)
-			}
+			view := comparisonView(t, in)
 			switch name {
 			case "unknown-resource":
 				r.Resource.ProtoReflect().SetUnknown([]byte{0xa0, 0x06, 0x01})

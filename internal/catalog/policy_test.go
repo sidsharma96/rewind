@@ -12,8 +12,7 @@ import (
 	"github.com/sidsharma96/rewind/internal/ingest"
 )
 
-// This fixture is trusted service setup, not a policy-control API. A future record
-// publisher must hold this same shared gate until its acceptance commit finishes.
+// This fixture reads policy through a trusted service transaction.
 func readPolicy(ctx context.Context, c *Catalog, tx pgx.Tx, project string) (int64, int64, error) {
 	if err := c.gate(ctx, tx, project, "SHARE"); err != nil {
 		return 0, 0, err

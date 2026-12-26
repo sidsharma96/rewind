@@ -62,7 +62,7 @@ func (in searchInput) args() ([]string, error) {
 // Storage access stays in the trusted tool host. No environment values are saved
 // in either body, and the child receives no ambient agent/service credentials.
 func searchEnvironment() []string {
-	var out []string
+	out := []string{} // A nil Cmd.Env would inherit the entire parent environment.
 	for _, name := range []string{"PATH", "HOME", "PGSERVICE", "PGSERVICEFILE", "PGPASSFILE", "CONCORDANCE_COLLECTION", "CONCORDANCE_R2_ENDPOINT", "CONCORDANCE_R2_BUCKET", "R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY"} {
 		if value, ok := os.LookupEnv(name); ok {
 			out = append(out, name+"="+value)

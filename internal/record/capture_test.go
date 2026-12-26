@@ -108,7 +108,7 @@ func TestCaptureStatesBytesAndOwnership(t *testing.T) {
 		t.Fatal(err)
 	}
 	before := bytes.Clone(r.Response.Data)
-	r.Request.Data = append(r.Request.Data, bytes.Repeat([]byte{1}, 64)...)
+	r.Request.Data = append(r.Request.Data, ^before[0])
 	if !bytes.Equal(r.Response.Data, before) {
 		t.Fatal("append corrupted other body")
 	}

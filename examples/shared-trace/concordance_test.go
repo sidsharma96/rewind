@@ -7,10 +7,14 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
+	"flag"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -78,15 +82,27 @@ func TestConcordanceCommandObservation(t *testing.T) {
 				// The child wrote its PID before holding the inherited stream.
 				// A zombie has exited; init owns reaping it, not this process.
 				pid := strings.TrimSpace(string(result.Stdout))
-				if pid == "" {
-					t.Fatal("child never reached the inherited stream")
+				child, err := strconv.Atoi(pid)
+				if err != nil || child <= 0 {
+					t.Fatal("child did not report a valid PID")
 				}
 				deadline := time.After(2 * time.Second)
 				ticker := time.NewTicker(5 * time.Millisecond)
 				defer ticker.Stop()
 				for {
-					state, _ := exec.CommandContext(t.Context(), "ps", "-p", pid, "-o", "stat=").Output()
-					if s := strings.TrimSpace(string(state)); s == "" || strings.HasPrefix(s, "Z") {
+					state, err := exec.CommandContext(t.Context(), "ps", "-p", pid, "-o", "stat=").Output()
+					if err != nil {
+						var exit *exec.ExitError
+						if errors.As(err, &exit) && exit.ExitCode() == 1 && errors.Is(syscall.Kill(child, 0), syscall.ESRCH) {
+							break
+						}
+						t.Fatalf("could not inspect pipe holder: %v", err)
+					}
+					s := strings.TrimSpace(string(state))
+					if s == "" {
+						t.Fatal("ps returned no process state")
+					}
+					if strings.HasPrefix(s, "Z") {
 						break
 					}
 					select {
@@ -151,5 +167,63 @@ func TestSearchEnvironmentExcludesAgentCredentials(t *testing.T) {
 	result, launched, err := runSearchCommand(t.Context(), in, args, 5*time.Second)
 	if err != nil || !launched || result.ExitCode == nil || *result.ExitCode != 0 || string(result.Stdout) != "filtered" {
 		t.Fatal("tool environment was not explicit")
+	}
+}
+
+func TestEmptyChildAllowlistsDoNotInheritParent(t *testing.T) {
+	const marker = "REWIND_TEST_UNRELATED"
+	if os.Getenv(marker) != "synthetic" {
+		cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestEmptyChildAllowlistsDoNotInheritParent$")
+		cmd.Env = []string{marker + "=synthetic"}
+		if output, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("isolated environment test: %v: %s", err, output)
+		}
+		return
+	}
+	for name, env := range map[string][]string{"search": searchEnvironment(), "model": modelEnvironment()} {
+		cmd := exec.CommandContext(t.Context(), os.Args[0])
+		cmd.Env = env
+		for _, pair := range cmd.Environ() {
+			if strings.HasPrefix(pair, marker+"=") {
+				t.Fatalf("%s inherited an unrelated parent variable", name)
+			}
+		}
+	}
+}
+
+func TestSearchRequiresPlanBeforeLaunching(t *testing.T) {
+	prev, args := flag.CommandLine, os.Args
+	t.Cleanup(func() { flag.CommandLine, os.Args = prev, args })
+	dir := t.TempDir()
+	tool, token := searchFixture(t), filepath.Join(dir, "token")
+	if err := os.WriteFile(token, []byte(strings.Repeat("a", 64)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	base := []string{"shared-trace", "--role", "bob-search", "--endpoint", "https://rewind.test",
+		"--host-token-file", token, "--token-file", token, "--trace", strings.Repeat("1", 32), "--parent", strings.Repeat("2", 16),
+		"--concordance-bin", tool, "--search-target", "fixture", "--search-edition", "1.36", "--search-query", "marker"}
+	for name, path := range map[string]string{
+		"missing flag":        "",
+		"missing parent":      filepath.Join(dir, "missing", "saved.plan"),
+		"regular file parent": filepath.Join(token, "saved.plan"),
+		"missing filename":    filepath.Join(dir, "missing") + string(os.PathSeparator),
+	} {
+		t.Run(name, func(t *testing.T) {
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+			marker := filepath.Join(home, "invoked")
+			flag.CommandLine = flag.NewFlagSet("shared-trace", flag.ContinueOnError)
+			os.Args = base
+			if path != "" {
+				os.Args = append(base, "--plan-file", path)
+			}
+			err := run(t.Context())
+			if _, statErr := os.Stat(marker); !errors.Is(statErr, os.ErrNotExist) {
+				t.Fatal("invoked search without a usable plan path")
+			}
+			if err == nil || !strings.Contains(err.Error(), "plan-file") {
+				t.Fatal("invalid plan path was not identified", err)
+			}
+		})
 	}
 }

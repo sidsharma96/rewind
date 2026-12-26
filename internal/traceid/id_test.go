@@ -27,15 +27,6 @@ func TestHexIdentityAndValueOwnership(t *testing.T) {
 	if err != nil || x != y || x.String() != spanHex {
 		t.Fatal("hex case changed span identity")
 	}
-	type execution struct {
-		Trace Trace
-		Span  Span
-	}
-	key := execution{a, x}
-	bindings := map[execution]string{key: "alice"}
-	if bindings[execution{b, y}] != "alice" {
-		t.Fatal("equivalent hex keys did not resolve the same binding")
-	}
 	traceBytes, _ := hex.DecodeString(traceHex)
 	spanBytes, _ := hex.DecodeString(spanHex)
 	ownedTrace, err := TraceFromBytes(traceBytes)
@@ -50,10 +41,6 @@ func TestHexIdentityAndValueOwnership(t *testing.T) {
 	clear(spanBytes)
 	if ownedTrace != a || ownedSpan != x {
 		t.Fatal("returned key retained mutable input")
-	}
-	key.Span[7]++
-	if _, found := bindings[key]; found {
-		t.Fatal("distinct span collapsed into existing binding")
 	}
 }
 

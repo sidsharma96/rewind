@@ -4,14 +4,10 @@ package catalog
 
 import (
 	"bytes"
-	"context"
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
-	"github.com/aws/aws-sdk-go-v2/aws"
-	"github.com/aws/aws-sdk-go-v2/service/s3"
-	"github.com/sidsharma96/rewind/internal/objectstore"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -78,13 +74,7 @@ func testNativeAgentTaskInspection(t *testing.T, fixtureMode string) {
 	peer := &recoveryObjects{peer: &publicationObjects{data: make(map[string][]byte), maxBytes: 512 << 10}}
 	objects := httptest.NewServer(peer)
 	t.Cleanup(objects.Close)
-	sdk := s3.New(s3.Options{Region: "auto", BaseEndpoint: aws.String(objects.URL), UsePathStyle: true, HTTPClient: objects.Client(), Credentials: aws.CredentialsProviderFunc(func(context.Context) (aws.Credentials, error) {
-		return aws.Credentials{AccessKeyID: "synthetic", SecretAccessKey: "synthetic"}, nil
-	})})
-	obj, err := objectstore.New(sdk, "test-bucket", objectstore.Limits{MaxBytes: 512 << 10, MaxActive: 4, OperationTimeout: 5 * time.Second})
-	if err != nil {
-		t.Fatal(err)
-	}
+	obj := nativeObjectStore(t, objects, 512<<10)
 	env, err := record.NewEnvelopeCodec(record.EnvelopeLimits{MaxStoredBytes: 512 << 10, MaxExpandedBytes: 512 << 10}, record.DefaultCompressionPolicy())
 	if err != nil {
 		t.Fatal(err)
@@ -97,11 +87,7 @@ func testNativeAgentTaskInspection(t *testing.T, fixtureMode string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	envelope, err := record.NewEnvelopeCodec(record.EnvelopeLimits{MaxStoredBytes: 512 << 10, MaxExpandedBytes: 512 << 10}, record.DefaultCompressionPolicy())
-	if err != nil {
-		t.Fatal(err)
-	}
-	codec, err := record.NewCaptureCodec(record.CaptureLimits{MaxMetadataBytes: 512, MaxBodyBytes: 256 << 10}, envelope)
+	codec, err := record.NewCaptureCodec(record.CaptureLimits{MaxMetadataBytes: 512, MaxBodyBytes: 256 << 10}, env)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -150,43 +136,19 @@ func testNativeAgentTaskInspection(t *testing.T, fixtureMode string) {
 	if err := os.WriteFile(ca, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw}), 0600); err != nil {
 		t.Fatal(err)
 	}
-	build := func(output, source string) {
-		t.Helper()
-		cmd := exec.CommandContext(t.Context(), "go", "build", "-o", output, source)
-		if b, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("build example: %s", b)
-		}
-	}
 	sample, cli, model, tool := filepath.Join(dir, "shared-trace"), filepath.Join(dir, "rewind"), filepath.Join(dir, "claude"), filepath.Join(dir, "concordance")
-	build(sample, "../../examples/shared-trace")
-	build(cli, "../../cmd/rewind")
+	buildTestBinary(t, sample, "../../examples/shared-trace")
+	buildTestBinary(t, cli, "../../cmd/rewind")
 	actualModel, actualTool := os.Getenv("REWIND_TEST_CLAUDE_BIN"), os.Getenv("REWIND_TEST_CONCORDANCE_BIN")
 	if (actualModel == "") != (actualTool == "") {
 		t.Fatal("real task check requires both explicitly selected binaries")
 	}
-	copyTool := func(from, to string) {
-		t.Helper()
-		in, err := os.Open(from)
-		if err != nil {
-			t.Fatal(err)
-		}
-		out, err := os.OpenFile(to, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0700)
-		if err != nil {
-			_ = in.Close()
-			t.Fatal(err)
-		}
-		n, e := io.Copy(out, io.LimitReader(in, (512<<20)+1))
-		a, b := in.Close(), out.Close()
-		if e != nil || a != nil || b != nil || n > 512<<20 {
-			t.Fatal("copy selected executable failed")
-		}
-	}
 	if actualModel == "" {
-		build(model, "../../examples/shared-trace/testdata/claude")
-		build(tool, "../../examples/shared-trace/testdata/concordance")
+		buildTestBinary(t, model, "../../examples/shared-trace/testdata/claude")
+		buildTestBinary(t, tool, "../../examples/shared-trace/testdata/concordance")
 	} else {
-		copyTool(actualModel, model)
-		copyTool(actualTool, tool)
+		copyTestBinary(t, actualModel, model, 512<<20)
+		copyTestBinary(t, actualTool, tool, 512<<20)
 	}
 	home := dir
 	if actualModel != "" {
@@ -372,7 +334,10 @@ func testNativeAgentTaskInspection(t *testing.T, fixtureMode string) {
 		}
 	}
 	if output := os.Getenv("REWIND_TEST_TASK_EXPORT"); output != "" {
-		// Optional private operator evidence, populated only from fresh reader results.
+		// Preserve the original retry export path when both tests run together.
+		if fixtureMode == "evidence" {
+			output = filepath.Clean(output) + "-success"
+		}
 		if err := os.Mkdir(output, 0700); err != nil {
 			t.Fatal("evidence directory must be new")
 		}

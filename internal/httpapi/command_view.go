@@ -34,8 +34,9 @@ type commandField struct {
 	Value       preview
 }
 type commandPresentation struct {
-	Notices []string
-	Fields  []commandField
+	Notices       []string
+	Fields        []commandField
+	responseShown bool
 }
 
 func commandBody(b Body, dst any) error {
@@ -115,6 +116,7 @@ func commandView(c Capture) commandPresentation {
 			view.Notices = append(view.Notices, "No supported CLI result field could be read; inspect standard output below.")
 		}
 	}
+	view.responseShown = true
 	view.Fields = append(view.Fields, commandField{"Standard output", "Exact stream shown as a bounded display preview", bytesPreview(response.Stdout, commandTextLimit)}, commandField{"Standard error", "A complete failed command can still have a Present saved response", bytesPreview(response.Stderr, commandTextLimit)})
 	return view
 }

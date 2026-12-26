@@ -20,16 +20,23 @@ import (
 )
 
 func TestStrictWireRefusesAmbiguousAndExcessiveInput(t *testing.T) {
+	const valid = `{"request":{"state":"missing","data_base64":""},"response":{"state":"present","data_base64":""}}`
 	for _, data := range []string{
-		`{"request":null,"response":null}{}`,
-		`{"request":{"state":"missing","state":"present","data_base64":""},"response":{}}`,
-		`{"request":{},"unexpected":1}`,
-		strings.Repeat("[", 66) + strings.Repeat("]", 66),
-		"{\"request\":\"" + string([]byte{255}) + "\"}",
+		valid + "{}",
+		strings.Replace(valid, `"state":"missing"`, `"state":"missing","state":"missing"`, 1),
+		strings.Replace(valid, `"request"`, `"unexpected":1,"request"`, 1),
+		strings.Replace(valid, "missing", "\xff", 1),
 	} {
 		var in CaptureInput
 		if strictJSON([]byte(data), &in) == nil {
-			t.Fatal("accepted malformed input")
+			t.Fatalf("accepted malformed input %q", data)
+		}
+	}
+	for _, depth := range []int{64, 65} {
+		var raw json.RawMessage
+		data := strings.Repeat("[", depth) + "0" + strings.Repeat("]", depth)
+		if err := strictJSON([]byte(data), &raw); (err == nil) != (depth == 64) {
+			t.Fatalf("nesting depth %d: %v", depth, err)
 		}
 	}
 	for _, data := range []string{
@@ -48,7 +55,7 @@ func TestStrictWireRefusesAmbiguousAndExcessiveInput(t *testing.T) {
 		}
 	}
 	var in CaptureInput
-	if err := strictJSON([]byte(`{"request":{"state":"missing","data_base64":""},"response":{"state":"present","data_base64":""}}`), &in); err != nil {
+	if err := strictJSON([]byte(valid), &in); err != nil {
 		t.Fatal(err)
 	}
 	v, err := in.value(ingest.Execution{})
@@ -99,7 +106,7 @@ func (b *blockedBody) Read(p []byte) (int, error) {
 func (*blockedBody) Close() error { return nil }
 
 func TestLoginFloodBoundBeforeBodyAndLeavesOperationCapacity(t *testing.T) {
-	token, digest, _ := access.NewToken()
+	_, digest, _ := access.NewToken()
 	credentials, _ := access.NewCredentials(1, []access.Credential{{Digest: digest, Principal: "reader", ExpiresAt: time.Now().Add(time.Hour)}}, time.Now)
 	sessions, _ := access.NewSessions(credentials, 1, time.Minute)
 	metadata, _ := record.NewMetadataCodec(record.MetadataLimits{MaxBytes: 8192, MaxWork: 16384, MaxDepth: 32})
@@ -108,7 +115,6 @@ func TestLoginFloodBoundBeforeBodyAndLeavesOperationCapacity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_ = token
 	body := &blockedBody{entered: make(chan struct{}), release: make(chan struct{})}
 	request := httptest.NewRequest(http.MethodPost, "https://test.invalid/login", body)
 	request.Header.Set("Origin", "https://test.invalid")

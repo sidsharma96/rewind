@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"reflect"
 	"testing"
 )
@@ -115,7 +116,11 @@ func TestMalformed(t *testing.T) {
 }
 
 func TestLimits(t *testing.T) {
-	oversized := make([]byte, maxEncoded+1)
+	oversized := bytes.Repeat([]byte{' '}, maxEncoded+1)
+	copy(oversized, "{}")
+	if _, err := decodeJSON(oversized[:maxEncoded]); err != nil {
+		t.Fatal("exact encoded size refused", err)
+	}
 	for _, c := range codecs() {
 		if _, err := c.decode(oversized); err == nil {
 			t.Fatal(c.name, "accepted oversized encoded object")
@@ -130,10 +135,11 @@ func TestLimits(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, c := range codecs()[2:] {
-		if _, err := c.decode(z); err == nil {
-			t.Fatal(c.name, "accepted excessive gzip output")
-		}
+	if _, err := decodeGzip(z, func([]byte) (record, error) {
+		t.Fatal("excessive gzip output reached the payload parser")
+		return record{}, nil
+	}); !errors.Is(err, errInvalid) {
+		t.Fatal("wrong error for excessive gzip output", err)
 	}
 	for _, n := range []int{maxBody, maxBody + 1} {
 		r := record{Request: make([]byte, n)}
@@ -156,10 +162,19 @@ func TestLimits(t *testing.T) {
 		}
 	}
 	// The fixed header's metadata bound is checked before JSON parsing/copying.
-	b, _ := encodeHybrid(record{})
+	b, err := encodeHybrid(record{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b = append(b, bytes.Repeat([]byte{' '}, headerSize+maxMetadata-len(b))...)
+	binary.LittleEndian.PutUint64(b[6:14], maxMetadata)
+	if _, err := decodeHybrid(b); err != nil {
+		t.Fatal("exact metadata size refused", err)
+	}
+	b = append(b, ' ')
 	binary.LittleEndian.PutUint64(b[6:14], maxMetadata+1)
-	if _, err := decodeHybrid(b); err == nil {
-		t.Fatal("accepted oversized metadata")
+	if _, err := decodeHybrid(b); !errors.Is(err, errInvalid) {
+		t.Fatal("oversized metadata did not trigger the length check", err)
 	}
 	r := record{Metadata: metadata{Attributes: make([]attribute, 65)}}
 	for _, c := range codecs() {

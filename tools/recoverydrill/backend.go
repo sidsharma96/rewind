@@ -48,6 +48,8 @@ func openCatalog(ctx context.Context, d deployment) (*pgxpool.Pool, *catalog.Cat
 	return pool, c, nil
 }
 
+var errDatabaseRefused = errors.New("recoverydrill: dedicated writable durable Rewind database required")
+
 func guardDatabase(ctx context.Context, pool *pgxpool.Pool) error {
 	var database, user string
 	var durable bool
@@ -56,12 +58,12 @@ func guardDatabase(ctx context.Context, pool *pgxpool.Pool) error {
 		return errors.New("recoverydrill: database identity check failed")
 	}
 	if database != "rewind" || user != "rewind_drill" || !durable {
-		return errors.New("recoverydrill: dedicated writable durable Rewind database required")
+		return errDatabaseRefused
 	}
 	return nil
 }
 
-func setup(ctx context.Context, cfg setupConfig, pool *pgxpool.Pool) error {
+func installSchema(ctx context.Context, cfg setupConfig, pool *pgxpool.Pool) error {
 	if !cfg.valid() {
 		return errConfig
 	}
@@ -71,6 +73,10 @@ func setup(ctx context.Context, cfg setupConfig, pool *pgxpool.Pool) error {
 	if err := catalog.Install(ctx, pool, cfg.Schema); err != nil {
 		return errors.New("recoverydrill: fresh schema installation failed")
 	}
+	return nil
+}
+
+func grantAccess(ctx context.Context, cfg setupConfig, pool *pgxpool.Pool) error {
 	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return errors.New("recoverydrill: setup transaction failed")

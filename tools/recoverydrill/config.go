@@ -185,8 +185,7 @@ func (c writeConfig) valid() bool {
 	if !c.deployment.valid() || !validCredentials(c.Credentials, "host", "alice", "bob", "collector") || len(c.Tokens) != 4 || len(c.Calls) != 3 {
 		return false
 	}
-	tid, err := traceid.ParseTrace(c.Trace)
-	if err != nil || !tid.Valid() {
+	if _, err := traceid.ParseTrace(c.Trace); err != nil {
 		return false
 	}
 	seen := make(map[traceid.Span]bool)
@@ -242,9 +241,7 @@ func prepare(ctx context.Context, base baseConfig, dir string) error {
 		return errors.New("recoverydrill: output directory must be new")
 	}
 	var random [12]byte
-	if _, err := rand.Read(random[:]); err != nil {
-		return errors.New("recoverydrill: random namespace failed")
-	}
+	rand.Read(random[:])
 	schema := "rewind_drill_" + hex.EncodeToString(random[:])
 	d := deployment{baseConfig: base, Schema: schema, Project: schema}
 	var all []credential
