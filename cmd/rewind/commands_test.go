@@ -50,20 +50,20 @@ func TestServiceConfigurationHasExplicitBoundsAndTLS(t *testing.T) {
 	yes := true
 	c := serviceConfig{Database: "postgres://user:password@db.example/test", DatabaseTLS: &yes, MaxConnections: 8, MaxActive: 4, MaxRequest: 4096, MaxResponse: 8192, TimeoutSeconds: 5,
 		SessionCount: 8, SessionSeconds: 60, TraceCandidates: 2, TraceStoredBytes: 4096}
-	if !c.valid() {
+	if _, err := c.validate(); err != nil {
 		t.Fatal("bounded config rejected")
 	}
 	no := false
 	c.DatabaseTLS = &no
-	if c.valid() {
+	if _, err := c.validate(); err == nil {
 		t.Fatal("cleartext remote database allowed")
 	}
 	c.Database = "postgres://user:password@127.0.0.1/test"
-	if !c.valid() {
-		t.Fatal("explicit loopback tunnel refused")
+	if u, err := c.validate(); err != nil || u.String() != c.Database {
+		t.Fatal("explicit loopback tunnel refused or changed")
 	}
 	c.MaxActive = 0
-	if c.valid() {
+	if _, err := c.validate(); err == nil {
 		t.Fatal("unbounded activity accepted")
 	}
 }

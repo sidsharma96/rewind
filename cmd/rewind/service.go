@@ -58,23 +58,23 @@ type serviceConfig struct {
 	TraceStoredBytes int                `json:"trace_stored_bytes"`
 }
 
-func (c serviceConfig) valid() bool {
+func (c serviceConfig) validate() (*url.URL, error) {
 	u, err := url.Parse(c.Database)
 	if err != nil || u.Scheme != "postgres" && u.Scheme != "postgresql" || u.User == nil || u.User.Username() == "" || u.Host == "" || u.Path == "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || c.DatabaseTLS == nil {
-		return false
+		return nil, errArguments
 	}
 	if !*c.DatabaseTLS {
 		ip := net.ParseIP(u.Hostname())
 		if u.Hostname() != "localhost" && (ip == nil || !ip.IsLoopback()) {
-			return false
+			return nil, errArguments
 		}
 	}
 	if c.MaxConnections <= 0 || c.MaxConnections > 4096 || c.MaxActive < 2 || c.MaxActive > 1024 || c.MaxRequest <= 0 || c.MaxRequest > 64<<20 || c.MaxResponse < 4096 || c.MaxResponse > 64<<20 ||
 		c.TimeoutSeconds <= 0 || c.TimeoutSeconds > 300 || c.SessionCount <= 0 || c.SessionCount > 65536 || c.SessionSeconds <= 0 || c.SessionSeconds > 3600 ||
 		c.TraceCandidates <= 0 || c.TraceCandidates > 1024 || c.TraceStoredBytes <= 0 || c.TraceStoredBytes > 64<<20 || len(c.Credentials) > 1024 {
-		return false
+		return nil, errArguments
 	}
-	return true
+	return u, nil
 }
 func serverCommand(ctx context.Context, name string, args []string, out io.Writer) error {
 	flags := flag.NewFlagSet(name, flag.ContinueOnError)
@@ -88,12 +88,16 @@ func serverCommand(ctx context.Context, name string, args []string, out io.Write
 		return err
 	}
 	var cfg serviceConfig
-	if decodeInput(data, &cfg) != nil || !cfg.valid() {
+	if decodeInput(data, &cfg) != nil {
 		return errArguments
+	}
+	database, err := cfg.validate()
+	if err != nil {
+		return err
 	}
 	startup, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	pool, backend, err := openServiceCatalog(startup, cfg)
+	pool, backend, err := openServiceCatalog(startup, cfg, *database)
 	if err != nil {
 		return err
 	}
@@ -176,11 +180,10 @@ func serverCommand(ctx context.Context, name string, args []string, out io.Write
 		return nil
 	}
 }
-func openServiceCatalog(ctx context.Context, c serviceConfig) (*pgxpool.Pool, *catalog.Catalog, error) {
+func openServiceCatalog(ctx context.Context, c serviceConfig, u url.URL) (*pgxpool.Pool, *catalog.Catalog, error) {
 	if os.Getenv("PGSERVICE") != "" || os.Getenv("PGSERVICEFILE") != "" {
 		return nil, nil, errors.New("unset PGSERVICE and PGSERVICEFILE for explicit service configuration")
 	}
-	u, _ := url.Parse(c.Database)
 	hostname := u.Hostname()
 	port := u.Port()
 	if port == "" {
@@ -204,7 +207,7 @@ func openServiceCatalog(ctx context.Context, c serviceConfig) (*pgxpool.Pool, *c
 	cfg.ConnConfig.ConnectTimeout = 5 * time.Second
 	cfg.ConnConfig.RuntimeParams = map[string]string{"application_name": "rewind-service", "statement_timeout": "10000", "idle_in_transaction_session_timeout": "10000", "synchronous_commit": "on"}
 	if *c.DatabaseTLS {
-		tc := &tls.Config{MinVersion: tls.VersionTLS12, ServerName: u.Hostname()}
+		tc := &tls.Config{MinVersion: tls.VersionTLS12, ServerName: hostname}
 		if c.DatabaseCA != "" {
 			data, err := readPublic(c.DatabaseCA, 1<<20)
 			if err != nil || len(data) > 1<<20 {

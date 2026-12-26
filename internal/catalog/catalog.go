@@ -198,8 +198,8 @@ func (c *Catalog) RegisterOwnership(ctx context.Context, r ingest.Registration) 
 }
 
 func (c *Catalog) gate(ctx context.Context, tx pgx.Tx, project string, mode string) error {
-	var id []byte
-	err := tx.QueryRow(ctx, "SELECT id FROM "+c.table("projects")+" WHERE id=$1 FOR "+mode, []byte(project)).Scan(&id)
+	// Only row presence matters. Scan skips the constant and still reports a missing project.
+	err := tx.QueryRow(ctx, "SELECT 1 FROM "+c.table("projects")+" WHERE id=$1 FOR "+mode, []byte(project)).Scan(nil)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ingest.ErrDenied
 	}

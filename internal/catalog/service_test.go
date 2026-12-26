@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"html"
 	"io"
 	"net/http"
 	"net/http/cookiejar"
@@ -30,6 +31,20 @@ import (
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	tracepb "go.opentelemetry.io/proto/otlp/trace/v1"
 )
+
+var (
+	csrfPattern   = regexp.MustCompile(`name="csrf" value="([a-f0-9]{64})"`)
+	returnPattern = regexp.MustCompile(`name="return" value="([^"]*)"`)
+)
+
+func loginForm(t *testing.T, page []byte, token string) url.Values {
+	t.Helper()
+	csrf, destination := csrfPattern.FindSubmatch(page), returnPattern.FindSubmatch(page)
+	if len(csrf) != 2 || len(destination) != 2 {
+		t.Fatal("missing login challenge or return destination")
+	}
+	return url.Values{"csrf": {string(csrf[1])}, "return": {html.UnescapeString(string(destination[1]))}, "credential": {token}}
+}
 
 func TestNativeHTTPSharedTraceRetryAndBrowser(t *testing.T) {
 	f := database(t)
@@ -410,7 +425,6 @@ func TestNativeHTTPSharedTraceRetryAndBrowser(t *testing.T) {
 		}
 		return string(data), resp
 	}
-	csrfPattern := regexp.MustCompile(`name="csrf" value="([a-f0-9]{64})"`)
 	csrf := func(html string) string {
 		t.Helper()
 		m := csrfPattern.FindStringSubmatch(html)

@@ -114,32 +114,21 @@ func failureStatus(code string) int {
 	return 0
 }
 
-func canonicalExecution(e Execution) (Execution, error) {
+func executionPath(e Execution) (Execution, string, error) {
 	project, err := parseOpaque(e.Project)
 	if err != nil {
-		return Execution{}, err
+		return Execution{}, "", err
 	}
 	trace, err := traceid.ParseTrace(e.Trace)
 	if err != nil {
-		return Execution{}, ErrProtocol
+		return Execution{}, "", ErrProtocol
 	}
 	span, err := traceid.ParseSpan(e.Span)
 	if err != nil {
-		return Execution{}, ErrProtocol
+		return Execution{}, "", ErrProtocol
 	}
-	return Execution{Opaque(project), trace.String(), span.String()}, nil
-}
-func path(e Execution) (string, error) {
-	if _, err := parseOpaque(e.Project); err != nil {
-		return "", err
-	}
-	if _, err := traceid.ParseTrace(e.Trace); err != nil {
-		return "", ErrProtocol
-	}
-	if _, err := traceid.ParseSpan(e.Span); err != nil {
-		return "", ErrProtocol
-	}
-	return "/api/v1/projects/" + e.Project + "/executions/" + e.Trace + "/" + e.Span, nil
+	e = Execution{Opaque(project), trace.String(), span.String()}
+	return e, "/api/v1/projects/" + e.Project + "/executions/" + e.Trace + "/" + e.Span, nil
 }
 func (r Receipt) valid(e Execution, kind string) bool {
 	if r.Execution != e || r.Kind != kind || len(r.Digest) != 64 || r.Size < 0 {
@@ -161,11 +150,7 @@ func (r Receipt) valid(e Execution, kind string) bool {
 	return err == nil && !start.IsZero() && end.After(start)
 }
 func (c *Client) Register(ctx context.Context, e Execution, in RegisterInput) (Registration, error) {
-	e, err := canonicalExecution(e)
-	if err != nil {
-		return Registration{}, err
-	}
-	p, err := path(e)
+	e, p, err := executionPath(e)
 	if err != nil {
 		return Registration{}, err
 	}
@@ -191,11 +176,7 @@ func (c *Client) Register(ctx context.Context, e Execution, in RegisterInput) (R
 	return out, nil
 }
 func (c *Client) SaveSpan(ctx context.Context, e Execution, in SpanInput) (Receipt, error) {
-	e, err := canonicalExecution(e)
-	if err != nil {
-		return Receipt{}, err
-	}
-	p, err := path(e)
+	e, p, err := executionPath(e)
 	if err != nil {
 		return Receipt{}, err
 	}
@@ -209,11 +190,7 @@ func (c *Client) SaveSpan(ctx context.Context, e Execution, in SpanInput) (Recei
 	return out, nil
 }
 func (c *Client) SaveCapture(ctx context.Context, e Execution, in CaptureInput) (Receipt, error) {
-	e, err := canonicalExecution(e)
-	if err != nil {
-		return Receipt{}, err
-	}
-	p, err := path(e)
+	e, p, err := executionPath(e)
 	if err != nil {
 		return Receipt{}, err
 	}
@@ -240,15 +217,6 @@ func (c *Client) Trace(ctx context.Context, project, trace, position string) (Pa
 	start, err := parseCursor(scope, position)
 	if err != nil {
 		return Page{}, err
-	}
-	if _, err := parseOpaque(project); err != nil {
-		return Page{}, err
-	}
-	if _, err := traceid.ParseTrace(trace); err != nil {
-		return Page{}, ErrProtocol
-	}
-	if len(position) > 565 {
-		return Page{}, ErrProtocol
 	}
 	p := "/api/v1/projects/" + project + "/traces/" + trace
 	if position != "" {
@@ -292,11 +260,7 @@ func (c *Client) Trace(ctx context.Context, project, trace, position string) (Pa
 	return out, nil
 }
 func (c *Client) Capture(ctx context.Context, e Execution) (Capture, error) {
-	e, err := canonicalExecution(e)
-	if err != nil {
-		return Capture{}, err
-	}
-	p, err := path(e)
+	e, p, err := executionPath(e)
 	if err != nil {
 		return Capture{}, err
 	}
@@ -316,11 +280,7 @@ func (c *Client) Capture(ctx context.Context, e Execution) (Capture, error) {
 	return out, nil
 }
 func (c *Client) Playback(ctx context.Context, e Execution) (Result, error) {
-	e, err := canonicalExecution(e)
-	if err != nil {
-		return Result{}, err
-	}
-	p, err := path(e)
+	e, p, err := executionPath(e)
 	if err != nil {
 		return Result{}, err
 	}

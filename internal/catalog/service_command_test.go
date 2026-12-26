@@ -92,7 +92,7 @@ func TestNativeConcordanceCommandCapture(t *testing.T) {
 	}
 	var drop atomic.Bool
 	var dropped atomic.Bool
-	server.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server.Config.Handler = requirePairedWrites(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPut && strings.HasSuffix(r.URL.Path, "/capture") && drop.CompareAndSwap(true, false) {
 			reply := httptest.NewRecorder()
 			handler.ServeHTTP(reply, r)
@@ -113,7 +113,7 @@ func TestNativeConcordanceCommandCapture(t *testing.T) {
 			return
 		}
 		handler.ServeHTTP(w, r)
-	})
+	}))
 	server.StartTLS()
 	t.Cleanup(server.Close)
 	ca := filepath.Join(dir, "ca.pem")

@@ -250,3 +250,17 @@ func TestMissingOrNullResponseBytesAreNotAnEmptySavedResult(t *testing.T) {
 		t.Fatal("explicit complete zero-byte result refused")
 	}
 }
+
+func TestExecutionPathCanonicalizesOnceBeforeSending(t *testing.T) {
+	e := Execution{Project: "00FF", Trace: "AB" + strings.Repeat("0", 30), Span: "CD" + strings.Repeat("0", 14)}
+	want := Execution{Project: "00ff", Trace: strings.ToLower(e.Trace), Span: strings.ToLower(e.Span)}
+	got, path, err := executionPath(e)
+	if err != nil || got != want || path != "/api/v1/projects/00ff/executions/"+want.Trace+"/"+want.Span {
+		t.Fatalf("unexpected request key or path: %+v %q %v", got, path, err)
+	}
+	for _, bad := range []Execution{{"xx", e.Trace, e.Span}, {e.Project, strings.Repeat("0", 32), e.Span}, {e.Project, e.Trace, "not/a/span"}} {
+		if key, path, err := executionPath(bad); err == nil || key != (Execution{}) || path != "" {
+			t.Fatal("invalid execution produced a route")
+		}
+	}
+}

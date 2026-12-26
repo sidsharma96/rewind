@@ -1,9 +1,10 @@
 package httpapi
 
 import (
+	"net/url"
+
 	"github.com/sidsharma96/rewind/internal/ingest"
 	"github.com/sidsharma96/rewind/internal/traceid"
-	"net/url"
 )
 
 func inspectionURL(path string, e ingest.Execution, format string) string {
@@ -14,17 +15,26 @@ func inspectionURL(path string, e ingest.Execution, format string) string {
 	return result
 }
 
+const maxLoginDestination = 1536
+
 // Only internal read pages may survive a sign-in. Never accept an arbitrary
 // relative path, authority, fragment, download or authentication endpoint.
 func loginDestination(raw string) (string, error) {
 	if raw == "" || raw == "/" {
 		return "/", nil
 	}
-	if len(raw) > 1536 {
+	if len(raw) > maxLoginDestination {
 		return "", ErrProtocol
 	}
 	u, err := url.Parse(raw)
-	if err != nil || u.IsAbs() || u.Host != "" || u.User != nil || u.Fragment != "" || u.Opaque != "" || u.RawPath != "" || (u.Path != "/view" && u.Path != "/view/capture") {
+	if err != nil {
+		return "", ErrProtocol
+	}
+	return checkedDestination(u)
+}
+
+func checkedDestination(u *url.URL) (string, error) {
+	if u.IsAbs() || u.Host != "" || u.User != nil || u.Fragment != "" || u.Opaque != "" || u.RawPath != "" || (u.Path != "/view" && u.Path != "/view/capture") {
 		return "", ErrProtocol
 	}
 	q, err := url.ParseQuery(u.RawQuery)
@@ -64,7 +74,10 @@ func supportedViewFormat(format string) bool {
 
 // TraceViewURL returns a token-free browser locator using this validated origin.
 // It requests only a display format, never a write operation or permission.
-func (c *Client) TraceViewURL(project, trace string) (string, error) {
+func (c *Client) TraceViewURL(project, trace, format string) (string, error) {
+	if !supportedViewFormat(format) {
+		return "", ErrProtocol
+	}
 	tenant, err := parseOpaque(project)
 	if err != nil {
 		return "", err
@@ -73,5 +86,5 @@ func (c *Client) TraceViewURL(project, trace string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return c.base + inspectionURL("/view", ingest.Execution{Tenant: tenant, Trace: id}, "command-v1"), nil
+	return c.base + inspectionURL("/view", ingest.Execution{Tenant: tenant, Trace: id}, format), nil
 }

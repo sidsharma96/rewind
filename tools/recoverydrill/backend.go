@@ -82,7 +82,7 @@ func setup(ctx context.Context, cfg setupConfig, pool *pgxpool.Pool) error {
 	}()
 	table := func(name string) string { return pgx.Identifier{cfg.Schema, name}.Sanitize() }
 	if _, err = tx.Exec(ctx, "INSERT INTO "+table("projects")+"(id) VALUES($1)", []byte(cfg.Project)); err == nil {
-		_, err = tx.Exec(ctx, "SELECT id FROM "+table("projects")+" WHERE id=$1 FOR UPDATE", []byte(cfg.Project))
+		_, err = tx.Exec(ctx, "SELECT 1 FROM "+table("projects")+" WHERE id=$1 FOR UPDATE", []byte(cfg.Project))
 	}
 	if err == nil {
 		_, err = tx.Exec(ctx, "INSERT INTO "+table("runs")+"(project,run_id,phase) VALUES($1,$2,'running')", []byte(cfg.Project), []byte("run"))

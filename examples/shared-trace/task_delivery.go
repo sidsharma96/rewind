@@ -68,6 +68,13 @@ func readTaskPlans(o taskOptions) ([]plan, error) {
 }
 
 func deliverTask(ctx context.Context, plans []plan, host, alice, bob *httpapi.Client) error {
+	if len(plans) == 0 {
+		return nil
+	}
+	traceURL, err := host.TraceViewURL(plans[0].Execution.Project, plans[0].Execution.Trace, "command-v1")
+	if err != nil {
+		return err
+	}
 	for _, p := range plans {
 		writer := alice
 		if p.Owner.Instance == httpapi.Opaque("bob") {
@@ -79,10 +86,6 @@ func deliverTask(ctx context.Context, plans []plan, host, alice, bob *httpapi.Cl
 		span, capture, err := deliverRecords(ctx, writer, p)
 		if err != nil {
 			return fmt.Errorf("task record delivery: %w; use task-retry with the saved directory", err)
-		}
-		traceURL, err := writer.TraceViewURL(p.Execution.Project, p.Execution.Trace)
-		if err != nil {
-			return err
 		}
 		if err = json.NewEncoder(os.Stdout).Encode(struct {
 			TraceURL  string            `json:"trace_url"`

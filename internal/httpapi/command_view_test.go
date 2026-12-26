@@ -5,6 +5,8 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -125,12 +127,15 @@ func TestTaskTraceLocatorAndLoginDestination(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	raw, err := client.TraceViewURL("64656d6f", "01010101010101010101010101010101")
+	raw, err := client.TraceViewURL("64656d6f", "01010101010101010101010101010101", "command-v1")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !strings.HasPrefix(raw, "https://example.test/view?") || strings.Contains(raw, client.token) || !strings.Contains(raw, "format=command-v1") {
 		t.Fatal("unsafe or unusable locator")
+	}
+	if _, err := client.TraceViewURL("64656d6f", "01010101010101010101010101010101", "unknown"); err == nil {
+		t.Fatal("unknown display format accepted")
 	}
 	path := strings.TrimPrefix(raw, client.base)
 	if _, err = loginDestination(path); err != nil {
@@ -141,7 +146,26 @@ func TestTaskTraceLocatorAndLoginDestination(t *testing.T) {
 			t.Errorf("accepted unsafe return %q", bad)
 		}
 	}
-	if _, err := client.TraceViewURL("zz", "bad"); err == nil {
+	if _, err := client.TraceViewURL("zz", "bad", "command-v1"); err == nil {
 		t.Fatal("invalid locator accepted")
+	}
+}
+
+func TestSignedOutViewReturnPath(t *testing.T) {
+	const query = "?project=64656d6f&trace=01010101010101010101010101010101"
+	const capture = query + "&span=0202020202020202"
+	for _, tc := range []struct{ path, want string }{
+		{"/view" + query, "/view" + query},
+		{"/view/response" + capture, "/view/capture" + capture},
+		{"/view" + query + "&project=00", "/"},
+		{"/view" + query + "&cursor=a#fragment", "/"},
+		{"/view" + query + "&cursor=" + strings.Repeat("x", 1536), "/"},
+	} {
+		r := httptest.NewRequest(http.MethodGet, tc.path, nil)
+		w := httptest.NewRecorder()
+		new(Server).view(w, r)
+		if w.Code != http.StatusSeeOther || w.Header().Get("Location") != "/login?return="+url.QueryEscape(tc.want) {
+			t.Errorf("return path for %.90s: %d, %q", tc.path, w.Code, w.Header().Get("Location"))
+		}
 	}
 }
