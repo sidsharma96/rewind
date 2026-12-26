@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -192,6 +193,28 @@ func TestDiagnosisCaptureReductionIsBounded(t *testing.T) {
 	if FailedCapture(&Failure{Code: "not_found"}).Outcome != CaptureNone || FailedCapture(&Failure{Code: "expired"}).Outcome != CaptureExpired ||
 		FailedCapture(errors.New("x")).Outcome != "read_failed:transport" {
 		t.Fatal("capture failures not distinguished")
+	}
+}
+
+func TestDiagnosisHashesTheFullRequestBeforeClipping(t *testing.T) {
+	prefix := strings.Repeat("x", DiagnosisBodyLimit-1)
+	for _, suffix := range []string{"€A", "€B"} {
+		raw := prefix + suffix
+		c := Capture{Request: diagBody(record.BodyPresent, raw), Response: diagBody(record.BodyPresent, "")}
+		got := ReduceCapture(c, false)
+		if got.Request.Text != prefix || got.Retained != len(prefix) {
+			t.Fatal("preview must stop before the split UTF-8 character")
+		}
+		if got.Digest != sha256.Sum256([]byte("present\x00"+raw)) {
+			t.Fatal("request digest lost bytes beyond the preview")
+		}
+	}
+
+	// Strict decoding returns "abc" alongside an error. Discard that prefix.
+	bad := Body{State: ptr(record.BodyPresent), Data: ptr("YWJj!")}
+	got := ReduceCapture(Capture{Request: bad}, false)
+	if got.Request.State != "invalid" || got.Digest != sha256.Sum256([]byte("present\x00")) {
+		t.Fatal("malformed request contributed partial bytes")
 	}
 }
 
