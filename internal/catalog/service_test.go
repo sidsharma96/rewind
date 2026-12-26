@@ -379,6 +379,7 @@ func TestNativeHTTPSharedTraceRetryAndBrowser(t *testing.T) {
 		t.Fatal("saved plan retry used object I/O")
 	}
 	t.Log("Producers: separate SDK-ID processes, failed/successful tool calls, stopped tool/processes, fresh saved-byte playback, same-plan retry without object I/O")
+	downloads := make(map[record.BodyState]httpapi.Receipt)
 	for i, state := range []record.BodyState{record.BodyMissing, record.BodyRedacted, record.BodyTruncated, record.BodyPresent} {
 		ex := httpapi.Execution{Project: executions[0].Project, Trace: (traceid.Trace{77}).String(), Span: (traceid.Span{byte(i + 1)}).String()}
 		if _, err := host.Register(t.Context(), ex, httpapi.RegisterInput{Run: httpapi.Opaque(f.r.Owner.Run), Instance: httpapi.Opaque("alice")}); err != nil {
@@ -386,9 +387,11 @@ func TestNativeHTTPSharedTraceRetryAndBrowser(t *testing.T) {
 		}
 		present, empty := record.BodyPresent, ""
 		in := httpapi.CaptureInput{Request: &httpapi.Body{State: &present, Data: &empty}, Response: &httpapi.Body{State: &state, Data: &empty}}
-		if _, err := alice.SaveCapture(t.Context(), ex, in); err != nil {
+		original, err := alice.SaveCapture(t.Context(), ex, in)
+		if err != nil {
 			t.Fatal(err)
 		}
+		downloads[state] = original
 		observed, err := readClient.Capture(t.Context(), ex)
 		if err != nil || observed.Response.State == nil || *observed.Response.State != state {
 			t.Fatal("availability state changed")
@@ -522,10 +525,32 @@ func TestNativeHTTPSharedTraceRetryAndBrowser(t *testing.T) {
 	if resp.StatusCode != 401 {
 		t.Fatal("cookie authenticated write")
 	}
-	resultPath := "/view/response?project=" + executions[2].Project + "&trace=" + executions[2].Trace + "&span=" + executions[2].Span
-	result, resp := get(resultPath)
-	if resp.StatusCode != 200 || result != string([]byte{0, 255, '2'}) || !strings.HasPrefix(resp.Header.Get("Content-Disposition"), "attachment;") || resp.Header.Get("Rewind-Request-State") != "missing" || resp.Header.Get("Rewind-Receipt") == "" {
-		t.Fatal("browser download changed bytes")
+	downloadPath := func(ex httpapi.Execution) string {
+		return "/view/response?project=" + ex.Project + "&trace=" + ex.Trace + "&span=" + ex.Span
+	}
+	checkDownload := func(original httpapi.Receipt, want, requestState string) {
+		t.Helper()
+		result, resp := get(downloadPath(original.Execution))
+		if resp.StatusCode != 200 || result != want || !strings.HasPrefix(resp.Header.Get("Content-Disposition"), "attachment;") ||
+			resp.Header.Get("Rewind-Request-State") != requestState || resp.Header.Get("Rewind-Response-State") != "present" {
+			t.Fatal("browser download changed bytes or state")
+		}
+		raw, err := base64.RawURLEncoding.DecodeString(resp.Header.Get("Rewind-Receipt"))
+		var receipt httpapi.Receipt
+		if err != nil || json.Unmarshal(raw, &receipt) != nil || receipt != original {
+			t.Fatal("browser download lost the original receipt")
+		}
+	}
+	checkDownload(accepted[2], string([]byte{0, 255, '2'}), "missing")
+	for state, original := range downloads {
+		if state == record.BodyPresent {
+			checkDownload(original, "", "present")
+			continue
+		}
+		_, resp := get(downloadPath(original.Execution))
+		if resp.StatusCode != 409 || resp.Header.Get("Rewind-Receipt") != "" || resp.Header.Get("Content-Disposition") != "" {
+			t.Fatal("browser offered an unavailable response for download")
+		}
 	}
 
 	if previewDir != "" {
@@ -549,6 +574,10 @@ func TestNativeHTTPSharedTraceRetryAndBrowser(t *testing.T) {
 	// A real grant change is checked before an object read, even with a session.
 	before = peer.snapshot()
 	f.policy(t, "DELETE FROM "+f.c.table("reader_grants"))
+	_, resp = get(downloadPath(executions[2]))
+	if resp.StatusCode != 403 || resp.Header.Get("Rewind-Receipt") != "" || peer.snapshot() != before {
+		t.Fatal("browser downloaded a response after revocation")
+	}
 	_, resp = get(location)
 	if resp.StatusCode != 403 || peer.snapshot() != before {
 		t.Fatal("browser cached revoked project permission")
