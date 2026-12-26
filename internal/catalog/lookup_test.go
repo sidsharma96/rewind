@@ -121,6 +121,40 @@ func TestLookupSharesBindingWhileRegistrationWaits(t *testing.T) {
 	}
 }
 
+func TestLookupObservesExpiryAfterBindingWait(t *testing.T) {
+	f := database(t)
+	id := f.seedRecord(t, ingest.SpanRecord, false, false).Reference.Identity
+	ctx := t.Context()
+	holder, err := f.pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rollback(holder)
+	if err := f.c.gate(ctx, holder, id.Tenant, "SHARE"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := holder.Exec(ctx, "SELECT 1 FROM "+f.c.table("bindings")+" FOR UPDATE"); err != nil {
+		t.Fatal(err)
+	}
+	done := startLookup(t, f.c, ctx, id)
+	blocked(t, f.pool, holder.Conn().PgConn().PID())
+	// Put a synthetic cutoff inside the wait without sleeping or moving the clock.
+	// Production never changes an accepted record's deadline.
+	if _, err := holder.Exec(ctx, "UPDATE "+f.c.table("records")+" SET expires_at=clock_timestamp()"); err != nil {
+		t.Fatal(err)
+	}
+	if err := holder.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if r := lookupReplyAt(t, done); !errors.Is(r.err, ingest.ErrExpired) || r.receipt != (ingest.Receipt{}) {
+		t.Fatal("lookup missed expiry during the binding wait")
+	}
+	var saved bool
+	if err := f.pool.QueryRow(ctx, "SELECT expired FROM "+f.c.table("records")).Scan(&saved); err != nil || !saved {
+		t.Fatal("lookup did not commit expiry")
+	}
+}
+
 func TestLookupExpiryRestartRechecksPermissionAndState(t *testing.T) {
 	for _, action := range []string{"deny", "saved_by_other", "clock_before_deadline"} {
 		t.Run(action, func(t *testing.T) {
