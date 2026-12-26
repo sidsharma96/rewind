@@ -171,15 +171,7 @@ func TestRegistrationPersistenceAndCurrentPermission(t *testing.T) {
 	other := f.r
 	other.RegisteredBy = "host-two"
 	f.seed(t, other)
-	freshPool, err := pgxpool.NewWithConfig(t.Context(), f.pool.Config())
-	if err != nil {
-		t.Fatal("new pool failed")
-	}
-	defer freshPool.Close()
-	fresh, err := New(freshPool, f.c.schema, Limits{2, 10 * time.Second})
-	if err != nil {
-		t.Fatal(err)
-	}
+	fresh := freshCatalogWithLimits(t, f, Limits{2, 10 * time.Second})
 	got, duplicate, err = fresh.RegisterOwnership(t.Context(), other)
 	if err != nil || !duplicate || got != f.r {
 		t.Fatalf("new pool duplicate = %+v %v %v", got, duplicate, err)
@@ -537,15 +529,7 @@ func TestDiscardedApplicationReplyResolvesWithFreshPool(t *testing.T) {
 	other := f.r
 	other.RegisteredBy = "host-two"
 	f.seed(t, other)
-	pool, err := pgxpool.NewWithConfig(t.Context(), f.pool.Config())
-	if err != nil {
-		t.Fatal("replacement pool failed")
-	}
-	defer pool.Close()
-	replacement, err := New(pool, f.c.schema, Limits{1, 10 * time.Second})
-	if err != nil {
-		t.Fatal(err)
-	}
+	replacement := freshCatalogWithLimits(t, f, Limits{1, 10 * time.Second})
 	fresh, err := ingest.NewRegistrar(fixedCreator(other.RegisteredBy), replacement, 1)
 	if err != nil {
 		t.Fatal(err)

@@ -16,12 +16,12 @@ func credentialFixture(token, name string, expiry time.Time) Credential {
 }
 
 func TestNewToken(t *testing.T) {
-	first, firstDigest, err := NewToken()
-	if err != nil || !canonicalToken(first) || firstDigest != sha256.Sum256([]byte(first)) {
+	first, firstDigest := NewToken()
+	if !canonicalToken(first) || firstDigest != sha256.Sum256([]byte(first)) {
 		t.Fatal("token generation did not return canonical text and its digest")
 	}
-	second, secondDigest, err := NewToken()
-	if err != nil || !canonicalToken(second) || secondDigest != sha256.Sum256([]byte(second)) || first == second {
+	second, secondDigest := NewToken()
+	if !canonicalToken(second) || secondDigest != sha256.Sum256([]byte(second)) || first == second {
 		t.Fatal("token generation did not produce an independent credential")
 	}
 }

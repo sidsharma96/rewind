@@ -58,13 +58,11 @@ func NewCredentials(maxCredentials int, entries []Credential, now func() time.Ti
 // NewToken creates 32 random bytes and returns their canonical lowercase
 // hexadecimal text plus the SHA-256 digest of that text. Only the returned digest
 // belongs in server configuration. The caller owns delivery of the secret token.
-func NewToken() (token string, digest [sha256.Size]byte, err error) {
+func NewToken() (token string, digest [sha256.Size]byte) {
 	var random [32]byte
-	if _, err := rand.Read(random[:]); err != nil {
-		return "", [sha256.Size]byte{}, errors.New("access: token generation failed")
-	}
+	rand.Read(random[:])
 	token = hex.EncodeToString(random[:])
-	return token, sha256.Sum256([]byte(token)), nil
+	return token, sha256.Sum256([]byte(token))
 }
 
 type credentialKey struct{}

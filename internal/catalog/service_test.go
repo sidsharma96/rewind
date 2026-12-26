@@ -54,8 +54,8 @@ func loginForm(t *testing.T, page []byte, token string) url.Values {
 	return url.Values{"csrf": {string(csrf[1])}, "return": {html.UnescapeString(string(destination[1]))}, "credential": {token}}
 }
 
-func TestNativeHTTPSharedTraceRetryAndBrowser(t *testing.T) {
-	f := database(t)
+func (f fixture) seedSharedTraceGrants(t *testing.T) {
+	t.Helper()
 	f.seed(t, f.r)
 	f.policy(t, "DELETE FROM "+f.c.table("creator_grants"))
 	for _, instance := range []string{"alice", "bob"} {
@@ -63,15 +63,22 @@ func TestNativeHTTPSharedTraceRetryAndBrowser(t *testing.T) {
 		f.policy(t, "INSERT INTO "+f.c.table("writer_grants")+" VALUES($1,$2,$3,$4)", []byte(f.r.Execution.Tenant), []byte(f.r.Owner.Run), []byte(instance), []byte(instance))
 	}
 	f.policy(t, "INSERT INTO "+f.c.table("reader_grants")+" VALUES($1,$2)", []byte(f.r.Execution.Tenant), []byte("reader"))
-	// A browser session stays read-only even for a principal with both grants.
-	f.policy(t, "INSERT INTO "+f.c.table("writer_grants")+" VALUES($1,$2,$3,$4)", []byte(f.r.Execution.Tenant), []byte(f.r.Owner.Run), []byte("alice"), []byte("reader"))
+}
+
+type serviceAccess struct {
+	tokens      map[string]string
+	credentials *access.Credentials
+	sessions    *access.Sessions
+	authorizer  *access.Authorizer
+	registrar   *ingest.Registrar
+}
+
+func newServiceAccess(t *testing.T, c *Catalog, sessionTTL time.Duration) serviceAccess {
+	t.Helper()
 	tokens := map[string]string{}
 	var entries []access.Credential
 	for _, principal := range []string{"host", "alice", "bob", "reader"} {
-		token, digest, err := access.NewToken()
-		if err != nil {
-			t.Fatal(err)
-		}
+		token, digest := access.NewToken()
 		tokens[principal] = token
 		entries = append(entries, access.Credential{Digest: digest, Principal: principal, ExpiresAt: time.Now().Add(time.Hour)})
 	}
@@ -79,22 +86,40 @@ func TestNativeHTTPSharedTraceRetryAndBrowser(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sessions, err := access.NewSessions(credentials, 8, 10*time.Minute)
+	sessions, err := access.NewSessions(credentials, 8, sessionTTL)
 	if err != nil {
 		t.Fatal(err)
 	}
-	auth, err := access.NewAuthorizer(f.c)
+	auth, err := access.NewAuthorizer(c)
 	if err != nil {
 		t.Fatal(err)
 	}
-	registrar, err := ingest.NewRegistrar(auth, f.c, 4)
+	registrar, err := ingest.NewRegistrar(auth, c, 4)
 	if err != nil {
 		t.Fatal(err)
 	}
+	return serviceAccess{tokens, credentials, sessions, auth, registrar}
+}
+
+func (a serviceAccess) writeTokens(t *testing.T, dir string) {
+	t.Helper()
+	for principal, token := range a.tokens {
+		if err := os.WriteFile(filepath.Join(dir, principal), []byte(token), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestNativeHTTPSharedTraceRetryAndBrowser(t *testing.T) {
+	f := database(t)
+	f.seedSharedTraceGrants(t)
+	// A browser session stays read-only even for a principal with both grants.
+	f.policy(t, "INSERT INTO "+f.c.table("writer_grants")+" VALUES($1,$2,$3,$4)", []byte(f.r.Execution.Tenant), []byte(f.r.Owner.Run), []byte("alice"), []byte("reader"))
+	auth := newServiceAccess(t, f.c, 10*time.Minute)
 	peer := &recoveryObjects{peer: &publicationObjects{data: make(map[string][]byte)}}
 	objects := httptest.NewServer(peer)
 	t.Cleanup(objects.Close)
-	spans := nativeSpans(t, f.c, objects, auth, 32768)
+	spans := nativeSpans(t, f.c, objects, auth.authorizer, 32768)
 	captures := nativeCaptures(t, spans, 32768)
 	reader, err := ingest.NewTraceReader(spans, ingest.TraceLimits{MaxCandidates: 2, MaxStoredBytes: 4096, OperationTimeout: 5 * time.Second})
 	if err != nil {
@@ -103,13 +128,13 @@ func TestNativeHTTPSharedTraceRetryAndBrowser(t *testing.T) {
 	server := httptest.NewUnstartedServer(nil)
 	origin := "https://" + server.Listener.Addr().String()
 	handler, err := httpapi.New(origin, httpapi.Limits{MaxActive: 4, MaxLoginActive: 1, MaxRequestBytes: 8192, MaxResponseBytes: 64 << 10, Timeout: 5 * time.Second},
-		credentials, sessions, registrar, spans, captures, reader, nativeMetadataCodec(t))
+		auth.credentials, auth.sessions, auth.registrar, spans, captures, reader, nativeMetadataCodec(t))
 	if err != nil {
 		t.Fatal(err)
 	}
 	var drop atomic.Bool
 	previewDir := os.Getenv("REWIND_SERVICE_BROWSER_DIR")
-	previewControl, _, _ := access.NewToken()
+	previewControl, _ := access.NewToken()
 	previewDone := make(chan struct{})
 	var finishPreview sync.Once
 	server.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -137,7 +162,7 @@ func TestNativeHTTPSharedTraceRetryAndBrowser(t *testing.T) {
 		t.Helper()
 		transport := *server.Client()
 		transport.Timeout = 10 * time.Second
-		client, err := httpapi.NewClient(origin, tokens[principal], &transport, 8192, 64<<10)
+		client, err := httpapi.NewClient(origin, auth.tokens[principal], &transport, 8192, 64<<10)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -275,7 +300,7 @@ func TestNativeHTTPSharedTraceRetryAndBrowser(t *testing.T) {
 		t.Fatal(err)
 	}
 	tokenFile := filepath.Join(commandDir, "reader")
-	if err := os.WriteFile(tokenFile, []byte(tokens["reader"]), 0600); err != nil {
+	if err := os.WriteFile(tokenFile, []byte(auth.tokens["reader"]), 0600); err != nil {
 		t.Fatal(err)
 	}
 	cli := func(name string, args ...string) []byte {
@@ -312,7 +337,7 @@ func TestNativeHTTPSharedTraceRetryAndBrowser(t *testing.T) {
 	exampleBinary := filepath.Join(commandDir, "shared-trace")
 	buildTestBinary(t, exampleBinary, "../../examples/shared-trace")
 	for _, principal := range []string{"host", "alice", "bob"} {
-		if err := os.WriteFile(filepath.Join(commandDir, principal), []byte(tokens[principal]), 0600); err != nil {
+		if err := os.WriteFile(filepath.Join(commandDir, principal), []byte(auth.tokens[principal]), 0600); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -462,7 +487,7 @@ func TestNativeHTTPSharedTraceRetryAndBrowser(t *testing.T) {
 		_ = resp.Body.Close()
 		return resp
 	}
-	form := url.Values{"csrf": {csrf(html)}, "credential": {tokens["reader"]}}
+	form := url.Values{"csrf": {csrf(html)}, "credential": {auth.tokens["reader"]}}
 	for _, foreign := range []string{"https://other.invalid", "null", ""} {
 		if post("/login", form, foreign).StatusCode != 400 {
 			t.Fatal("foreign, opaque or absent Origin accepted")
@@ -523,7 +548,7 @@ func TestNativeHTTPSharedTraceRetryAndBrowser(t *testing.T) {
 		}
 	}
 
-	if strings.Contains(html, tokens["reader"]) || strings.Contains(html, session.Value) {
+	if strings.Contains(html, auth.tokens["reader"]) || strings.Contains(html, session.Value) {
 		t.Fatal("browser exposed credential")
 	}
 	writePath := "/api/v1/projects/" + executions[0].Project + "/executions/" + executions[0].Trace + "/" + executions[0].Span + "/capture"
@@ -569,7 +594,7 @@ func TestNativeHTTPSharedTraceRetryAndBrowser(t *testing.T) {
 		if err := os.MkdirAll(previewDir, 0700); err != nil {
 			t.Fatal(err)
 		}
-		for name, data := range map[string]string{"origin.txt": origin, "trace-path.txt": location, "reader-token.txt": tokens["reader"], "control.txt": previewControl} {
+		for name, data := range map[string]string{"origin.txt": origin, "trace-path.txt": location, "reader-token.txt": auth.tokens["reader"], "control.txt": previewControl} {
 			if err := os.WriteFile(filepath.Join(previewDir, name), []byte(data), 0600); err != nil {
 				t.Fatal(err)
 			}

@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -40,6 +41,7 @@ func taskFixture(t *testing.T) (taskOptions, executableInfo, executableInfo) {
 
 func TestTaskFailedSearchIsReportedAndSaved(t *testing.T) {
 	o, model, tool := taskFixture(t)
+	o.Search.Target = "fixture<&>"
 	t.Setenv("R2_SECRET_ACCESS_KEY", "never-forward-to-model")
 	t.Setenv("PGSERVICE", "fixture-source")
 	t.Setenv("REWIND_SERVICE_SECRET", "never-forward")
@@ -49,6 +51,10 @@ func TestTaskFailedSearchIsReportedAndSaved(t *testing.T) {
 	plans, err := readTaskPlans(o)
 	if err != nil || len(plans) != 5 {
 		t.Fatal("task did not preserve five observations", err)
+	}
+	wantRequest := fmt.Sprintf(`{"version":1,"tool":"concordance search","args":["search","--edition","1.36","--limit","5","--timeout","10s","--max-output-bytes","65536","--","fixture\u003c\u0026\u003e","failure"],"executable":{"sha256":"%s","bytes":%d}}`, tool.SHA256, tool.Bytes)
+	if *plans[2].Capture.Request.Data != base64.StdEncoding.EncodeToString([]byte(wantRequest)) {
+		t.Fatal("saved task search request bytes or executable fingerprint changed")
 	}
 	raw, err := base64.StdEncoding.DecodeString(*plans[2].Capture.Response.Data)
 	if err != nil {

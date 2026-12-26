@@ -20,22 +20,13 @@ import (
 
 func TestAuthenticatedSDKRegistrationWriteDiscoverPlayback(t *testing.T) {
 	f := database(t)
-	f.seed(t, f.r) // Trusted operator setup, not an authenticated grant endpoint.
-	f.policy(t, "DELETE FROM "+f.c.table("creator_grants"))
-	for _, instance := range []string{"alice", "bob"} {
-		f.policy(t, "INSERT INTO "+f.c.table("host_creator_grants")+" VALUES($1,$2,$3,$4)", []byte(f.r.Execution.Tenant), []byte(f.r.Owner.Run), []byte(instance), []byte("host"))
-		f.policy(t, "INSERT INTO "+f.c.table("writer_grants")+" VALUES($1,$2,$3,$4)", []byte(f.r.Execution.Tenant), []byte(f.r.Owner.Run), []byte(instance), []byte(instance))
-	}
+	f.seedSharedTraceGrants(t) // Trusted operator setup, not an authenticated grant endpoint.
 	f.policy(t, "INSERT INTO "+f.c.table("writer_grants")+" VALUES($1,$2,$3,$4)", []byte(f.r.Execution.Tenant), []byte(f.r.Owner.Run), []byte("alice"), []byte("collector"))
-	f.policy(t, "INSERT INTO "+f.c.table("reader_grants")+" VALUES($1,$2)", []byte(f.r.Execution.Tenant), []byte("reader"))
 
 	tokens := make(map[string]string)
 	var entries []access.Credential
 	for _, principal := range []string{"host", "alice", "bob", "collector", "reader"} {
-		token, digest, err := access.NewToken()
-		if err != nil {
-			t.Fatal(err)
-		}
+		token, digest := access.NewToken()
 		tokens[principal] = token
 		entries = append(entries, access.Credential{Digest: digest, Principal: principal, ExpiresAt: time.Now().Add(time.Hour)})
 	}

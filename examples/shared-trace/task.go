@@ -140,29 +140,11 @@ func prepareTask(ctx context.Context, o taskOptions, question string, model, sea
 	if _, err := in.args(); err != nil {
 		return errors.New("Bob query was refused; observations saved")
 	}
-	found, err := prepareSearch(ctx, in, o.Project, o.Run, root.Trace, observed[1].Execution.Span)
+	found, err := prepareSearch(ctx, in, &search, o.Project, o.Run, root.Trace, observed[1].Execution.Span)
 	if err != nil {
 		return err
 	}
-	// Attach the observed executable fingerprint without interpreting source results.
 	p := found[0]
-	b, err := base64.StdEncoding.DecodeString(*p.Capture.Request.Data)
-	if err != nil {
-		return err
-	}
-	var request searchRequest
-	if err = json.Unmarshal(b, &request); err != nil {
-		return err
-	}
-	b, err = json.Marshal(struct {
-		searchRequest
-		Executable executableInfo `json:"executable"`
-	}{request, search})
-	if err != nil {
-		return err
-	}
-	encoded := base64.StdEncoding.EncodeToString(b)
-	p.Capture.Request.Data = &encoded
 	if err = stage(p); err != nil {
 		return err
 	}

@@ -106,7 +106,7 @@ func (b *blockedBody) Read(p []byte) (int, error) {
 func (*blockedBody) Close() error { return nil }
 
 func TestLoginFloodBoundBeforeBodyAndLeavesOperationCapacity(t *testing.T) {
-	_, digest, _ := access.NewToken()
+	_, digest := access.NewToken()
 	credentials, _ := access.NewCredentials(1, []access.Credential{{Digest: digest, Principal: "reader", ExpiresAt: time.Now().Add(time.Hour)}}, time.Now)
 	sessions, _ := access.NewSessions(credentials, 1, time.Minute)
 	metadata, _ := record.NewMetadataCodec(record.MetadataLimits{MaxBytes: 8192, MaxWork: 16384, MaxDepth: 32})
@@ -145,7 +145,7 @@ func TestClientLostOrMalformedReplyNeverConfirmsWrite(t *testing.T) {
 		}))
 		client := *s.Client()
 		client.Timeout = time.Second
-		token, _, _ := access.NewToken()
+		token, _ := access.NewToken()
 		c, err := NewClient(s.URL, token, &client, 1024, 1024)
 		if err != nil {
 			t.Fatal(err)

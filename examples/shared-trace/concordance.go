@@ -30,9 +30,10 @@ type searchInput struct {
 	Binary, Target, Edition, Query string
 }
 type searchRequest struct {
-	Version int      `json:"version"`
-	Tool    string   `json:"tool"`
-	Args    []string `json:"args"`
+	Version    int             `json:"version"`
+	Tool       string          `json:"tool"`
+	Args       []string        `json:"args"`
+	Executable *executableInfo `json:"executable,omitempty"`
 }
 type searchResult struct {
 	Version  int    `json:"version"`
@@ -146,7 +147,7 @@ func runCommand(parent context.Context, binary string, args, env []string, stdin
 	return result, true, nil
 }
 
-func prepareSearch(ctx context.Context, in searchInput, project, run, traceText, parentText string) ([]plan, error) {
+func prepareSearch(ctx context.Context, in searchInput, executable *executableInfo, project, run, traceText, parentText string) ([]plan, error) {
 	args, err := in.args()
 	if err != nil {
 		return nil, err
@@ -203,7 +204,7 @@ func prepareSearch(ctx context.Context, in searchInput, project, run, traceText,
 	if err != nil {
 		return nil, err
 	}
-	request, err := json.Marshal(searchRequest{Version: 1, Tool: "concordance search", Args: args})
+	request, err := json.Marshal(searchRequest{Version: 1, Tool: "concordance search", Args: args, Executable: executable})
 	if err != nil {
 		return nil, err
 	}

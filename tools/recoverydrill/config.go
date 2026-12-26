@@ -248,10 +248,7 @@ func prepare(ctx context.Context, base baseConfig, dir string) error {
 	tokens := make(map[string]string)
 	expiry := time.Now().UTC().Add(2 * time.Hour)
 	for _, principal := range []string{"host", "alice", "bob", "collector", "reader", "denied"} {
-		token, digest, err := access.NewToken()
-		if err != nil {
-			return errors.New("recoverydrill: token generation failed")
-		}
+		token, digest := access.NewToken()
 		tokens[principal] = token
 		all = append(all, credential{Principal: principal, Digest: hex.EncodeToString(digest[:]), ExpiresAt: expiry})
 	}
