@@ -316,3 +316,33 @@ func TestDiagnosisCountsRetainedProcess(t *testing.T) {
 		t.Fatalf("process=%d raw=%d counted=%d", len(c.Process), len(raw), c.Retained)
 	}
 }
+
+func TestDiagnosisTextPreservesEscapingAndLineBoundaries(t *testing.T) {
+	const text = "first\r\n\n\x1b[2J\u202e\xff\n\n"
+	const want = "  response:\n    | first\\u{d}\n    | \n    | \\u{1b}[2J\\u{202e}\\u{fffd}\n    | \n"
+	const notice = "OUTPUT LIMIT REACHED: the remaining sections are not shown.\n"
+	// The limit includes room for the notice. Vary the space available for complete lines.
+	for _, limit := range []int{len(want) + len(notice), len(want) + len(notice) - 1} {
+		var buf bytes.Buffer
+		out := &limitedWriter{w: &buf, left: limit}
+		writeText(out, "response", text, nil, 1)
+		expected := want
+		if limit < len(want)+len(notice) {
+			expected = strings.TrimSuffix(want, "    | \n") + notice
+		}
+		if buf.Len() > limit || buf.String() != expected {
+			t.Errorf("limit %d got %q, want %q", limit, buf.String(), expected)
+		}
+	}
+}
+
+type brokenDiagnosisWriter struct{ err error }
+
+func (w brokenDiagnosisWriter) Write([]byte) (int, error) { return 0, w.err }
+
+func TestDiagnosisReturnsWriterError(t *testing.T) {
+	failure := errors.New("reader closed")
+	if err := WriteDiagnosis(brokenDiagnosisWriter{failure}, baseRead(t), diagCodec(t), 1<<20); !errors.Is(err, failure) {
+		t.Fatalf("got %v, want writer error", err)
+	}
+}
