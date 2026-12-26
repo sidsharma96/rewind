@@ -348,45 +348,59 @@ func (s *Server) readJSON(w http.ResponseWriter, r *http.Request) ([]byte, error
 	return data, nil
 }
 
-func (s *Server) readTrace(ctx context.Context, e ingest.Execution, position string) (Page, error) {
+func (s *Server) tracePage(ctx context.Context, e ingest.Execution, position string) (ingest.TracePage, error) {
 	c, err := parseCursor(e, position)
 	if err != nil {
-		return Page{}, err
+		return ingest.TracePage{}, err
 	}
-	page, err := s.traces.ReadTrace(ctx, e.Tenant, e.Trace, c)
+	return s.traces.ReadTrace(ctx, e.Tenant, e.Trace, c)
+}
+
+func (s *Server) readTrace(ctx context.Context, e ingest.Execution, position string) (Page, error) {
+	page, err := s.tracePage(ctx, e, position)
 	if err != nil {
 		return Page{}, err
 	}
 	out := Page{Items: make([]Item, 0, len(page.Items)), Next: cursor(e, page.Next)}
 	for _, v := range page.Items {
-		item := Item{Execution: execution(v.Execution)}
-		switch v.State {
-		case ingest.TraceNoSpan:
-			item.State = "no_span"
-		case ingest.TraceExpired:
-			item.State = "expired"
-		case ingest.TraceAvailable:
-			item.State = "available"
-			r, err := receipt(v.Receipt)
-			if err != nil {
-				return Page{}, err
-			}
-			item.Receipt = &r
-			packet, err := v.Span.OTLP()
-			if err != nil {
-				return Page{}, err
-			}
-			item.Metadata, err = s.metadata.Encode(packet)
-			if err != nil {
-				return Page{}, err
-			}
-		default:
-			return Page{}, ingest.ErrIntegrity
+		item, err := s.traceItem(v)
+		if err != nil {
+			return Page{}, err
 		}
 		out.Items = append(out.Items, item)
 	}
 	return out, nil
 }
+
+// The API and the browser's raw metadata panel use the same checked projection.
+func (s *Server) traceItem(v ingest.TraceItem) (Item, error) {
+	item := Item{Execution: execution(v.Execution)}
+	switch v.State {
+	case ingest.TraceNoSpan:
+		item.State = "no_span"
+	case ingest.TraceExpired:
+		item.State = "expired"
+	case ingest.TraceAvailable:
+		item.State = "available"
+		r, err := receipt(v.Receipt)
+		if err != nil {
+			return Item{}, err
+		}
+		item.Receipt = &r
+		packet, err := v.Span.OTLP()
+		if err != nil {
+			return Item{}, err
+		}
+		item.Metadata, err = s.metadata.Encode(packet)
+		if err != nil {
+			return Item{}, err
+		}
+	default:
+		return Item{}, ingest.ErrIntegrity
+	}
+	return item, nil
+}
+
 func (s *Server) readCapture(ctx context.Context, e ingest.Execution) (Capture, error) {
 	v, err := s.captures.ReadCapture(ctx, e)
 	if err != nil {
