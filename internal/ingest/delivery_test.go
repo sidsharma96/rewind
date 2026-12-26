@@ -99,7 +99,8 @@ func (m *deliveryModel) advance(at time.Time) {
 func TestDeliveryWindowClosesBothKindsWithoutChangingAcceptedRecords(t *testing.T) {
 	for _, id := range []Identity{sampleID, captureID()} {
 		s, o, c, m := deliveryFixture(t)
-		originalWindow := m.window
+		run := runKey{id.Tenant, sampleOwner.Run}
+		original := c.runs[run]
 		c.afterPublish = func(context.Context) error { return errors.New("lost commit response") }
 		if _, err := s.Write(t.Context(), id, []byte("original")); !errors.Is(err, ErrUncertain) {
 			t.Fatalf("lost reply: %v", err)
@@ -117,7 +118,7 @@ func TestDeliveryWindowClosesBothKindsWithoutChangingAcceptedRecords(t *testing.
 				t.Fatalf("after deadline: %+v, %v", r, err)
 			}
 		}
-		if o.creates.Load() != creates || c.publications.Load() != pubs || m.window != originalWindow {
+		if o.creates.Load() != creates || c.publications.Load() != pubs || c.runs[run] != original {
 			t.Fatal("late retry uploaded, published or moved the deadline")
 		}
 		requireRead(t, fresh, id, []byte("original"))

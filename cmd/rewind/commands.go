@@ -73,7 +73,6 @@ func writePrivate(path string, data []byte) error {
 	}
 	return nil
 }
-func decodeInput(data []byte, out any) error { return httpapi.DecodeDocument(data, out) }
 
 func clientCommand(ctx context.Context, name string, args []string, out io.Writer) error {
 	flags := flag.NewFlagSet(name, flag.ContinueOnError)
@@ -115,7 +114,7 @@ func clientCommand(ctx context.Context, name string, args []string, out io.Write
 		var data []byte
 		data, err = readPrivate(*file, clientByteLimit)
 		if err == nil {
-			err = decodeInput(data, &in)
+			err = httpapi.DecodeDocument(data, &in)
 		}
 		if err == nil {
 			result, err = client.SaveSpan(ctx, e, in)
@@ -125,7 +124,7 @@ func clientCommand(ctx context.Context, name string, args []string, out io.Write
 		var data []byte
 		data, err = readPrivate(*file, clientByteLimit)
 		if err == nil {
-			err = decodeInput(data, &in)
+			err = httpapi.DecodeDocument(data, &in)
 		}
 		if err == nil {
 			result, err = client.SaveCapture(ctx, e, in)

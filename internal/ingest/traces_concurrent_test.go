@@ -37,6 +37,7 @@ func TestTraceIndependentReadsOverlapAndStayOrdered(t *testing.T) {
 	defer cancel()
 	entered := make(chan ObjectID, 3)
 	release := make(chan struct{})
+	bothStarted := make(chan struct{})
 	secondFinished := make(chan struct{})
 	var active, peak atomic.Int32
 	r.spans.store.objects = traceReadObjects{Objects: objects, read: func(ctx context.Context, id ObjectID, size int) ([]byte, error) {
@@ -48,6 +49,12 @@ func TestTraceIndependentReadsOverlapAndStayOrdered(t *testing.T) {
 		if id.Digest == a.Reference.Digest {
 			select {
 			case <-release:
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		} else if id.Digest == b.Reference.Digest {
+			select {
+			case <-bothStarted:
 			case <-ctx.Done():
 				return nil, ctx.Err()
 			}
@@ -85,6 +92,7 @@ func TestTraceIndependentReadsOverlapAndStayOrdered(t *testing.T) {
 			t.Fatal("independent object reads did not overlap")
 		}
 	}
+	close(bothStarted)
 	select {
 	case <-secondFinished:
 	case <-ctx.Done():

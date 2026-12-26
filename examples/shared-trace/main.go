@@ -75,16 +75,7 @@ func save(path string, plans []plan) error {
 	if writeErr != nil || closeErr != nil {
 		return errors.New("plan save failed; do not generate another identity to retry")
 	}
-	dir, err := os.Open(filepath.Dir(path))
-	if err != nil {
-		return errors.New("plan directory unavailable")
-	}
-	syncErr := dir.Sync()
-	closeErr = dir.Close()
-	if syncErr != nil || closeErr != nil {
-		return errors.New("plan directory save failed")
-	}
-	return nil
+	return syncDirectory(filepath.Dir(path))
 }
 func run(ctx context.Context) error {
 	role := flag.String("role", "", "alice, bob, bob-search, retry, task, task-retry, session, session-retry or tool")
@@ -145,6 +136,9 @@ func run(ctx context.Context) error {
 	if *role != "alice" && *role != "bob" && *role != "bob-search" && *role != "retry" {
 		return errors.New("choose alice, bob, bob-search, retry or tool")
 	}
+	if *planFile == "" {
+		return errors.New("plan-file is required")
+	}
 	client, cleanup, err := exampleClients(*endpoint, *caFile)
 	if err != nil {
 		return err
@@ -168,6 +162,13 @@ func run(ctx context.Context) error {
 			return errors.New("invalid retry plan")
 		}
 	} else {
+		dir, filename := filepath.Split(*planFile)
+		if dir == "" {
+			dir = "."
+		}
+		if info, err := os.Stat(dir); err != nil || !info.IsDir() || filename == "" {
+			return errors.New("plan-file requires a filename in an existing directory")
+		}
 		if _, err := os.Lstat(*planFile); err == nil {
 			return errors.New("plan exists; use role retry before invoking the tool again")
 		} else if !errors.Is(err, os.ErrNotExist) {

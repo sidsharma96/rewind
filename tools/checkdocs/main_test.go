@@ -23,13 +23,16 @@ func TestSiteLinksCheckFragmentsAndEscapes(t *testing.T) {
 		valid bool
 	}{
 		{"chapter.html#saved", true}, {"chapter.html#missing", false},
+		{"chapter.html#old", true}, {"chapter.html#metadata", false},
+		{"chapter.html#data", false}, {"chapter.html#comment", false},
 		{"missing.html", false}, {"../outside.html", false},
 		{"https://example.invalid/unchecked", true}, {"/chapter.html#saved", true},
 	} {
 		t.Run(test.link, func(t *testing.T) {
-			root := t.TempDir()
+			root := filepath.Join(t.TempDir(), "site")
+			writeFixture(t, filepath.Dir(root), "outside.html", "outside")
 			writeFixture(t, root, "index.html", `<a href="`+test.link+`">Read</a>`)
-			writeFixture(t, root, "chapter.html", `<h1 id="saved">Saved</h1>`)
+			writeFixture(t, root, "chapter.html", `<meta name="metadata"><a name="old"></a><h1 id="saved" data-id="data">Saved</h1><!-- <p id="comment"> -->`)
 			if err := checkSite(root); (err == nil) != test.valid {
 				t.Fatalf("valid=%v: %v", test.valid, err)
 			}

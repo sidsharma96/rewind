@@ -121,7 +121,6 @@ type modelCatalog struct {
 	runs               map[runKey]RunAdmission
 	creators           map[creatorGrant]bool
 	now                time.Time
-	registrations      atomic.Int64
 	beforeRegistration func(context.Context) error
 	afterRegistration  func(context.Context) error
 	publications       atomic.Int64
@@ -290,7 +289,6 @@ func (m *modelCatalog) Lookup(ctx context.Context, id Identity, principal string
 // Registration uses the same mutex and binding state as publication. The
 // independent Registrar tests also have a smaller registration-only fixture.
 func (m *modelCatalog) RegisterOwnership(ctx context.Context, proposed Registration) (Registration, bool, error) {
-	m.registrations.Add(1)
 	if m.beforeRegistration != nil {
 		if err := m.beforeRegistration(ctx); err != nil {
 			return Registration{}, false, err

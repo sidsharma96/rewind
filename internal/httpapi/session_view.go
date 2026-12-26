@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"fmt"
 	"strings"
 
@@ -52,7 +53,7 @@ func sessionView(c Capture) commandPresentation {
 			IsError *bool   `json:"is_error"`
 		}
 		var fields map[string]json.RawMessage
-		if strictJSON(response.Payload, &fields) != nil || json.Unmarshal(response.Payload, &result) != nil || result.Type != "result" || result.Result == nil || result.IsError == nil {
+		if strictJSON(response.Payload, &fields) != nil || jsonv2.Unmarshal(response.Payload, &result) != nil || result.Type != "result" || result.Result == nil || result.IsError == nil {
 			v.Notices = append(v.Notices, "Unsupported final CLI result; see raw capture below.")
 			return v
 		}
@@ -99,7 +100,7 @@ func selectedSessionBlock(raw []byte, messageType, blockType, id string) (map[st
 	var message struct {
 		Content []map[string]json.RawMessage `json:"content"`
 	}
-	if json.Unmarshal(fields["message"], &message) != nil {
+	if jsonv2.Unmarshal(fields["message"], &message) != nil {
 		return nil, ErrProtocol
 	}
 	key := "id"
@@ -138,16 +139,16 @@ func sessionContent(raw json.RawMessage) []byte {
 		return []byte(text)
 	}
 	var blocks []struct {
-		Type string `json:"type"`
-		Text string `json:"text"`
+		Type string  `json:"type"`
+		Text *string `json:"text"`
 	}
-	if json.Unmarshal(raw, &blocks) == nil && len(blocks) > 0 {
+	if jsonv2.Unmarshal(raw, &blocks) == nil && len(blocks) > 0 {
 		var text strings.Builder
 		for _, b := range blocks {
-			if b.Type != "text" {
+			if b.Type != "text" || b.Text == nil {
 				return raw
 			}
-			text.WriteString(b.Text)
+			text.WriteString(*b.Text)
 			text.WriteByte('\n')
 		}
 		return []byte(text.String())

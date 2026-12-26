@@ -75,10 +75,7 @@ func TestSpanRecordInlineCodec(t *testing.T) {
 		if err != nil || !proto.Equal(decoded, expected[p]) {
 			t.Fatal("independent encoded span lost its inline context or metadata")
 		}
-		view, err := spanrecord.SpanAt(decoded, 0, 0, 0)
-		if err != nil {
-			t.Fatal(err)
-		}
+		view := comparisonView(t, decoded)
 		trace, span, err := view.IDs()
 		if err != nil || trace != traces[p] || span != spans[p] {
 			t.Fatal("encoded span changed its binary execution identity")
@@ -93,10 +90,7 @@ func TestSpanRecordTimingCodec(t *testing.T) {
 		metadata := in.ResourceSpans[0].ScopeSpans[0].Spans[0]
 		metadata.StartTimeUnixNano, metadata.EndTimeUnixNano = pair[0], pair[1]
 		before := proto.Clone(in)
-		view, err := spanrecord.SpanAt(in, 0, 0, 0)
-		if err != nil {
-			t.Fatal(err)
-		}
+		view := comparisonView(t, in)
 		n, available := view.DurationNanos()
 		wrapped, err := view.OTLP()
 		if err != nil {
@@ -111,10 +105,7 @@ func TestSpanRecordTimingCodec(t *testing.T) {
 		if err != nil || !proto.Equal(decoded, before) {
 			t.Fatal("codec did not preserve the original reported timestamps")
 		}
-		view, err = spanrecord.SpanAt(decoded, 0, 0, 0)
-		if err != nil {
-			t.Fatal(err)
-		}
+		view = comparisonView(t, decoded)
 		if got, ok := view.DurationNanos(); got != n || ok != available {
 			t.Fatal("timing interpretation changed after codec round trip")
 		}
@@ -129,10 +120,7 @@ func TestDeclaredEndedSpanCodec(t *testing.T) {
 			metadata.Status = &tracepb.Status{Code: status}
 			metadata.StartTimeUnixNano, metadata.EndTimeUnixNano = times[0], times[1]
 			before := proto.Clone(in)
-			selected, err := spanrecord.SpanAt(in, 0, 0, 0)
-			if err != nil {
-				t.Fatal(err)
-			}
+			selected := comparisonView(t, in)
 			// This is the caller's final declaration, not an inference from the
 			// status/timing fields and not storage acceptance or authentication.
 			ended, err := selected.DeclareEnded()
@@ -166,10 +154,7 @@ func TestDeclaredEndedSpanCodec(t *testing.T) {
 	// A final declaration cannot bypass the separate unsupported-field guard.
 	in := otlpFixture()
 	in.ResourceSpans[0].ScopeSpans[0].Spans[0].ProtoReflect().SetUnknown(unknownWire([]byte("future")))
-	selected, err := spanrecord.SpanAt(in, 0, 0, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
+	selected := comparisonView(t, in)
 	ended, err := selected.DeclareEnded()
 	if err != nil {
 		t.Fatal(err)
@@ -198,10 +183,7 @@ func TestSpanRecordOptionalContextCodec(t *testing.T) {
 			rs.Resource = &resourcepb.Resource{}
 			ss.Scope = &commonpb.InstrumentationScope{}
 		}
-		view, err := spanrecord.SpanAt(in, 0, 0, 0)
-		if err != nil {
-			t.Fatal(err)
-		}
+		view := comparisonView(t, in)
 		wrapped, err := view.OTLP()
 		if err != nil {
 			t.Fatal(err)

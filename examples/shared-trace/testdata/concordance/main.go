@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"time"
 )
@@ -32,6 +33,13 @@ func main() {
 		fmt.Fprintln(os.Stderr, "selected edition unavailable")
 		os.Exit(17)
 	case "empty":
+	case "marker":
+		if os.WriteFile(filepath.Join(os.Getenv("HOME"), "invoked"), []byte("invoked"), 0600) != nil {
+			os.Exit(92)
+		}
+	case "large":
+		_, _ = os.Stdout.Write(bytes.Repeat([]byte{'x'}, 64<<10))
+		_, _ = os.Stderr.Write(bytes.Repeat([]byte{0xff}, 64<<10))
 	case "overflow":
 		_, _ = os.Stdout.Write(bytes.Repeat([]byte{'x'}, 1<<20))
 	case "wait":

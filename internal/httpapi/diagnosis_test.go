@@ -56,15 +56,14 @@ func diagItem(t *testing.T, s diagSpan) Item {
 	}
 	owner := hex.EncodeToString([]byte(s.owner))
 	return Item{Execution: Execution{Project: Opaque("p"), Trace: diagTrace, Span: spanID(s.id)}, State: "available", Metadata: data,
-		Receipt: &Receipt{Instance: owner, Submitter: owner}}
+		Receipt: &Receipt{Run: Opaque("r"), Instance: owner, Submitter: owner}}
 }
 
 func diagBody(state record.BodyState, data string) Body {
-	encoded := base64.StdEncoding.EncodeToString([]byte(data))
 	if state == record.BodyMissing || state == record.BodyRedacted {
-		encoded = ""
+		data = ""
 	}
-	return Body{State: &state, Data: &encoded}
+	return displayBody(state, []byte(data))
 }
 
 func ptr[T any](v T) *T { return &v }
@@ -116,11 +115,10 @@ func TestDiagnosisViewMakesGapsAndFailuresExplicit(t *testing.T) {
 		"unset (code 0, not success): (blank name) x1",
 		"#003 status 7",
 		"#002 span kind 9",
-		"same owner bob, tool x2: #001 ERROR, #003 status(7)",
+		"same owner bob (run r), tool x2: #001 ERROR, #003 status(7)",
 		`attributes: {"key":"gen_ai.tool.name","value":{"stringValue":"search"}}`,
-		"across owners: #001 bob, #003 bob, #006 alice",
+		"across owners: #001 bob (run r), #003 bob (run r), #006 alice (run r)",
 		"status message: boom",
-		`"gen_ai.tool.name"`,
 		"request: redacted",
 		"response: missing",
 		"capture: none saved at read time",
@@ -132,7 +130,8 @@ func TestDiagnosisViewMakesGapsAndFailuresExplicit(t *testing.T) {
 		}
 	}
 	// Start order, not span-ID order: span 3 (1s) comes first, span 1 (9s) last.
-	if strings.Index(out, "span="+spanID(3)) > strings.Index(out, "span="+spanID(1)) {
+	first, last := strings.Index(out, "span="+spanID(3)), strings.Index(out, "span="+spanID(1))
+	if first < 0 || last < 0 || first >= last {
 		t.Fatal("not in reported start order")
 	}
 	if strings.Contains(out, "\x1b") || strings.Contains(out, "‮") {
@@ -163,7 +162,7 @@ func TestDiagnosisViewStopsHonestly(t *testing.T) {
 		t.Fatalf("undecodable requests grouped as identical:\n%s", out)
 	}
 	short := render(t, baseRead(t), 600)
-	if len(short) > 700 || !strings.HasSuffix(short, "OUTPUT LIMIT REACHED: the remaining sections are not shown.\n") {
+	if len(short) > 600 || !strings.HasSuffix(short, "OUTPUT LIMIT REACHED: the remaining sections are not shown.\n") {
 		t.Fatalf("output bound not explicit: %d bytes", len(short))
 	}
 }
@@ -174,7 +173,7 @@ func TestDiagnosisCaptureReductionIsBounded(t *testing.T) {
 	if len(c.Response.Text) != DiagnosisBodyLimit || c.Response.Note != "+10 bytes not shown; use rewind capture for exact bytes" || c.Response.State != "truncated" {
 		t.Fatalf("body not bounded with explicit cut: %d %q", len(c.Response.Text), c.Response.Note)
 	}
-	if c.Retained > DiagnosisBodyLimit+16 {
+	if c.Retained != DiagnosisBodyLimit+len(c.Response.Note)+1 {
 		t.Fatal("retained more than the display bound")
 	}
 	binary := ReduceCapture(Capture{Request: diagBody(record.BodyPresent, "\xff\xfe"), Response: diagBody(record.BodyPresent, "")}, false)
@@ -202,7 +201,7 @@ func TestDiagnosisHashesTheFullRequestBeforeClipping(t *testing.T) {
 		raw := prefix + suffix
 		c := Capture{Request: diagBody(record.BodyPresent, raw), Response: diagBody(record.BodyPresent, "")}
 		got := ReduceCapture(c, false)
-		if got.Request.Text != prefix || got.Retained != len(prefix) {
+		if got.Request.Text != prefix || got.Retained != len(prefix)+len(got.Request.Note) {
 			t.Fatal("preview must stop before the split UTF-8 character")
 		}
 		if got.Digest != sha256.Sum256([]byte("present\x00"+raw)) {
@@ -220,13 +219,13 @@ func TestDiagnosisHashesTheFullRequestBeforeClipping(t *testing.T) {
 
 func TestDiagnosisInterpretsCommandObservationsOnlyWhenSelected(t *testing.T) {
 	stdout := base64.StdEncoding.EncodeToString([]byte("value=1.37\n"))
-	req, _ := json.Marshal(map[string]any{"version": 1, "tool": "metricsctl query", "args": []string{"metricsctl", "query", "--service", "cart-sync-canary"}})
+	req, _ := json.Marshal(map[string]any{"version": 1, "tool": "metricsctl. query", "args": []string{"metricsctl", "query", "--service", "cart-sync-canary"}})
 	res := `{"version":1,"outcome":"exited","exit_code":0,"signal":"","stdout":"` + stdout + `","stderr":""}`
 	capture := Capture{Request: diagBody(record.BodyPresent, string(req)), Response: diagBody(record.BodyPresent, res)}
 	r := DiagnosisRead{Project: Opaque("p"), Trace: diagTrace, Started: time.Unix(1, 0), Finished: time.Unix(2, 0),
 		Spans: []DiagnosisSpan{{diagItem(t, diagSpan{id: 1, name: "metricsctl.query", owner: "bob", start: 1e9, status: 1}), ReduceCapture(capture, true)}}}
 	out := render(t, r, 1<<20)
-	if !strings.Contains(out, "cart-sync-canary") || !strings.Contains(out, "    | value=1.37") || !strings.Contains(out, "Tool label (reported)") && !strings.Contains(out, "Command arguments") {
+	if !strings.Contains(out, "cart-sync-canary") || !strings.Contains(out, "    | value=1.37") || !strings.Contains(out, "Tool label (reported): metricsctl. query") || !strings.Contains(out, "Command arguments") {
 		t.Fatalf("command observation not interpreted:\n%s", out)
 	}
 	// Producer-controlled outcome and signal fields are escaped like captured text,
@@ -242,7 +241,7 @@ func TestDiagnosisInterpretsCommandObservationsOnlyWhenSelected(t *testing.T) {
 			t.Fatalf("producer field reached the terminal unescaped:\n%s", escaped)
 		}
 	}
-	if !strings.Contains(escaped, `signal=KILL\u{1b}\nSTATUS forged`) {
+	if !strings.Contains(escaped, hostile) || !strings.Contains(escaped, `signal=KILL\u{1b}\nSTATUS forged`) {
 		t.Fatalf("escaped signal not shown:\n%s", escaped)
 	}
 	r.Spans[0].Capture = ReduceCapture(capture, false)
@@ -252,18 +251,86 @@ func TestDiagnosisInterpretsCommandObservationsOnlyWhenSelected(t *testing.T) {
 	}
 }
 
+func TestDiagnosisOwnerUsesBothReceiptIDs(t *testing.T) {
+	var r DiagnosisRead
+	for i, run := range []string{"a", "b", "a", "", ""} {
+		c := Capture{Receipt: Receipt{Run: Opaque(run), Instance: Opaque("bob")}, Request: diagBody(record.BodyPresent, "same")}
+		it := Item{Execution: Execution{Span: spanID(byte(i + 1))}, State: "no_span"}
+		r.Spans = append(r.Spans, DiagnosisSpan{it, ReduceCapture(c, false)})
+	}
+	out := render(t, r, 1<<20)
+	if !strings.Contains(out, "same owner bob (run a), (no final span) x2: #001, #003") ||
+		!strings.Contains(out, "across owners: #001 bob (run a), #002 bob (run b), #003 bob (run a)\n") ||
+		strings.Count(out, "same owner ") != 1 {
+		t.Fatal(out)
+	}
+}
+
+func TestDiagnosisCanonicalTraceAndCounters(t *testing.T) {
+	trace, _ := hex.DecodeString(diagTrace)
+	id, _ := hex.DecodeString(spanID(2))
+	item := diagItem(t, diagSpan{id: 1, owner: "bob", links: []*tracepb.Span_Link{{TraceId: trace, SpanId: id}}})
+	r := DiagnosisRead{Trace: strings.ToUpper(diagTrace), Spans: []DiagnosisSpan{{Item: item}}}
+	out := render(t, r, 1<<20)
+	if !strings.Contains(out, "links to other traces: none") || !strings.Contains(out, "links="+spanID(2)+" (not found in this read)") {
+		t.Fatal(out)
+	}
+	var b bytes.Buffer
+	writeDetails(&limitedWriter{w: &b, left: 1024}, record.Span{Metadata: &tracepb.Span{DroppedEventsCount: 1, DroppedLinksCount: 1<<32 - 1}})
+	if !strings.Contains(b.String(), "events 1, links 4294967295") {
+		t.Fatal(b.String())
+	}
+}
+
+func TestDiagnosisLimitsAndPreviewBoundaries(t *testing.T) {
+	for _, limit := range []int{0, 1, 59, 60, 100} {
+		if got := render(t, DiagnosisRead{}, limit); len(got) > limit {
+			t.Fatalf("limit %d wrote %d bytes", limit, len(got))
+		}
+	}
+	prefix := strings.Repeat("x", DiagnosisBodyLimit-1)
+	cut := reduceBody(diagBody(record.BodyPresent, prefix+"€"), nil)
+	if cut.Text != prefix || !strings.HasPrefix(cut.Note, "+3 bytes") {
+		t.Fatalf("split UTF-8 character: %d %s", len(cut.Text), cut.Note)
+	}
+	binary := reduceBody(diagBody(record.BodyPresent, prefix+"\xffa"), nil)
+	if binary.Text != "base64:"+base64.StdEncoding.EncodeToString([]byte(prefix+"\xff")) || !strings.HasPrefix(binary.Note, "+1 bytes") {
+		t.Fatal("invalid byte lost at cutoff")
+	}
+}
+
+func TestDiagnosisRefusedSessionKeepsBothPreviews(t *testing.T) {
+	request := `{"version":1,"source":"claude-cli-event","call_id":"a","payload":"e30="}`
+	response := `{"version":1,"source":"claude-cli-event","call_id":"b","payload":"e30="}`
+	c := ReduceCapture(Capture{Request: diagBody(record.BodyPresent, request), Response: diagBody(record.BodyPresent, response)}, true)
+	out := render(t, DiagnosisRead{Spans: []DiagnosisSpan{{Capture: c}}}, 1<<20)
+	if !strings.Contains(out, "mismatched CLI exchange") || !strings.Contains(out, request) || !strings.Contains(out, response) {
+		t.Fatal(out)
+	}
+}
+
+func TestDiagnosisCountsRetainedProcess(t *testing.T) {
+	raw := `{"version":1,"outcome":"interrupted","exit_code":1,"stdout":"","stderr":"","signal":"` + strings.Repeat("s", 64000) + `"}`
+	c := ReduceCapture(Capture{Response: diagBody(record.BodyPresent, raw)}, true)
+	if !strings.HasPrefix(c.Process, "exit=1 signal=") || len(c.Process) < 64000 || c.Retained < len(c.Process)+len(raw) {
+		t.Fatalf("process=%d raw=%d counted=%d", len(c.Process), len(raw), c.Retained)
+	}
+}
+
 func TestDiagnosisTextPreservesEscapingAndLineBoundaries(t *testing.T) {
 	const text = "first\r\n\n\x1b[2J\u202e\xff\n\n"
 	const want = "  response:\n    | first\\u{d}\n    | \n    | \\u{1b}[2J\\u{202e}\\u{fffd}\n    | \n"
-	for _, limit := range []int{len(want), len(want) - 1} {
+	const notice = "OUTPUT LIMIT REACHED: the remaining sections are not shown.\n"
+	// The limit includes room for the notice. Vary the space available for complete lines.
+	for _, limit := range []int{len(want) + len(notice), len(want) + len(notice) - 1} {
 		var buf bytes.Buffer
 		out := &limitedWriter{w: &buf, left: limit}
 		writeText(out, "response", text, nil, 1)
 		expected := want
-		if limit < len(want) {
-			expected = strings.TrimSuffix(want, "    | \n") + "OUTPUT LIMIT REACHED: the remaining sections are not shown.\n"
+		if limit < len(want)+len(notice) {
+			expected = strings.TrimSuffix(want, "    | \n") + notice
 		}
-		if buf.String() != expected {
+		if buf.Len() > limit || buf.String() != expected {
 			t.Errorf("limit %d got %q, want %q", limit, buf.String(), expected)
 		}
 	}

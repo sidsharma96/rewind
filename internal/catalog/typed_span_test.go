@@ -8,10 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/aws/aws-sdk-go-v2/aws"
-	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/sidsharma96/rewind/internal/ingest"
-	"github.com/sidsharma96/rewind/internal/objectstore"
 	"github.com/sidsharma96/rewind/internal/record"
 	"github.com/sidsharma96/rewind/internal/traceid"
 	commonpb "go.opentelemetry.io/proto/otlp/common/v1"
@@ -51,14 +48,7 @@ func nativeEnded(t *testing.T, r ingest.Registration, name string, present bool)
 }
 func nativeSpans(t *testing.T, c ingest.SpanCatalog, server *httptest.Server, auth ingest.Authorizer, threshold int) *ingest.Spans {
 	t.Helper()
-	client := s3.New(s3.Options{Region: "auto", BaseEndpoint: aws.String(server.URL), UsePathStyle: true, HTTPClient: server.Client(),
-		Credentials: aws.CredentialsProviderFunc(func(context.Context) (aws.Credentials, error) {
-			return aws.Credentials{AccessKeyID: "synthetic", SecretAccessKey: "synthetic"}, nil
-		})})
-	objects, err := objectstore.New(client, "test-bucket", objectstore.Limits{MaxBytes: 4096, MaxActive: 4, OperationTimeout: 5 * time.Second})
-	if err != nil {
-		t.Fatal(err)
-	}
+	objects := nativeObjectStore(t, server, 4096)
 	s, err := ingest.NewSpans(auth, objects, c, ingest.Limits{MaxRecordBytes: 4096, MaxActive: 4}, nativeSpanCodec(t, threshold))
 	if err != nil {
 		t.Fatal(err)
@@ -171,6 +161,27 @@ func (c *spanCatalogHooks) ResolveSpan(ctx context.Context, ref ingest.Reference
 	return c.Catalog.ResolveSpan(ctx, ref, a, equal)
 }
 
+func (f fixture) resolutionFault(t *testing.T, fault string) (func(), error) {
+	t.Helper()
+	var query string
+	want := ingest.ErrDenied
+	switch fault {
+	case "grant":
+		query = "DELETE FROM " + f.c.table("writer_grants")
+	case "run":
+		query = "UPDATE " + f.c.table("runs") + " SET phase='revoked'"
+	case "expiry":
+		query = "UPDATE " + f.c.table("records") + " SET expired=true"
+		want = ingest.ErrExpired
+	case "reference":
+		query = "UPDATE " + f.c.table("records") + " SET size=size+1"
+		want = ingest.ErrIntegrity
+	default:
+		t.Fatalf("unknown resolution fault %q", fault)
+	}
+	return func() { f.policy(t, query) }, want
+}
+
 func TestNativeSpanResolutionRechecksAuthorityAndExpiry(t *testing.T) {
 	for _, fault := range []string{"grant", "run", "expiry", "reference"} {
 		t.Run(fault, func(t *testing.T) {
@@ -181,30 +192,11 @@ func TestNativeSpanResolutionRechecksAuthorityAndExpiry(t *testing.T) {
 			t.Cleanup(server.Close)
 			auth := publicationAuthorizer{f.r.Execution.Tenant, writer}
 			s := nativeSpans(t, f.c, server, auth, 32768)
-			original, err := s.WriteSpan(t.Context(), f.r.Execution, nativeEnded(t, f.r, "", false))
-			if err != nil {
+			if _, err := s.WriteSpan(t.Context(), f.r.Execution, nativeEnded(t, f.r, "", false)); err != nil {
 				t.Fatal(err)
 			}
-			hook := &spanCatalogHooks{Catalog: f.c}
-			want := ingest.ErrDenied
-			hook.beforeResolve = func() {
-				switch fault {
-				case "grant":
-					f.policy(t, "DELETE FROM "+f.c.table("writer_grants"))
-				case "run":
-					f.policy(t, "UPDATE "+f.c.table("runs")+" SET phase='revoked'")
-				case "expiry":
-					f.policy(t, "UPDATE "+f.c.table("records")+" SET expired=true")
-				case "reference":
-					f.policy(t, "UPDATE "+f.c.table("records")+" SET size=size+1")
-				}
-			}
-			if fault == "expiry" {
-				want = ingest.ErrExpired
-			}
-			if fault == "reference" {
-				want = ingest.ErrIntegrity
-			}
+			beforeResolve, want := f.resolutionFault(t, fault)
+			hook := &spanCatalogHooks{Catalog: f.c, beforeResolve: beforeResolve}
 			fresh := nativeSpans(t, hook, server, auth, 1)
 			r, err := fresh.WriteSpan(t.Context(), f.r.Execution, nativeEnded(t, f.r, "", true))
 			if !errors.Is(err, want) || errors.Is(err, ingest.ErrConflict) || r != (ingest.Receipt{}) {
@@ -212,9 +204,6 @@ func TestNativeSpanResolutionRechecksAuthorityAndExpiry(t *testing.T) {
 			}
 			if peer.count() != 1 {
 				t.Fatal("failed retry wrote candidate")
-			}
-			if fault == "reference" {
-				f.policy(t, "UPDATE "+f.c.table("records")+" SET size=$1", original.Reference.Size)
 			}
 		})
 	}
@@ -231,6 +220,8 @@ func TestNativeConcurrentSpanEncodingsResolveOneAcceptance(t *testing.T) {
 			peer := &publicationObjects{data: make(map[string][]byte)}
 			server := httptest.NewServer(peer)
 			t.Cleanup(server.Close)
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
 			arrived := make(chan struct{}, 2)
 			release := make(chan struct{})
 			hook := &spanCatalogHooks{Catalog: f.c, afterInspect: func() { arrived <- struct{}{}; <-release }}
@@ -251,23 +242,28 @@ func TestNativeConcurrentSpanEncodingsResolveOneAcceptance(t *testing.T) {
 			wg.Add(2)
 			go func() {
 				defer wg.Done()
-				r, err := a.WriteSpan(t.Context(), f.r.Execution, one)
+				r, err := a.WriteSpan(ctx, f.r.Execution, one)
 				results <- reply{r, err}
 			}()
 			go func() {
 				defer wg.Done()
-				r, err := b.WriteSpan(t.Context(), f.r.Execution, two)
+				r, err := b.WriteSpan(ctx, f.r.Execution, two)
 				results <- reply{r, err}
 			}()
-			for range 2 {
-				select {
-				case <-arrived:
-				case <-t.Context().Done():
-					t.Fatal("preflight barrier failed")
+			func() {
+				defer wg.Wait()
+				defer close(release)
+				for range 2 {
+					select {
+					case <-arrived:
+					case result := <-results:
+						cancel()
+						t.Fatalf("writer finished before both inspections: %v", result.err)
+					case <-ctx.Done():
+						t.Fatal("preflight barrier failed:", ctx.Err())
+					}
 				}
-			}
-			close(release)
-			wg.Wait()
+			}()
 			close(results)
 			original, err := f.c.Lookup(t.Context(), spanID(f.r.Execution), "reader")
 			if err != nil {
@@ -276,8 +272,8 @@ func TestNativeConcurrentSpanEncodingsResolveOneAcceptance(t *testing.T) {
 			accepted, duplicates, conflicts := 0, 0, 0
 			for result := range results {
 				if result.err != nil {
-					if !errors.Is(result.err, ingest.ErrConflict) {
-						t.Fatal(result.err)
+					if !errors.Is(result.err, ingest.ErrConflict) || result.r != (ingest.Receipt{}) {
+						t.Fatal("unexpected refusal or receipt", result.err, result.r)
 					}
 					conflicts++
 					continue

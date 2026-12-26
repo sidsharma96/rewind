@@ -17,11 +17,11 @@ func taskPlanName(i int) string { return fmt.Sprintf("%02d.plan", i+1) }
 func syncDirectory(path string) error {
 	d, err := os.Open(path)
 	if err != nil {
-		return errors.New("task directory parent unavailable")
+		return errors.New("parent directory unavailable")
 	}
 	syncErr, closeErr := d.Sync(), d.Close()
 	if syncErr != nil || closeErr != nil {
-		return errors.New("task directory synchronization failed")
+		return errors.New("parent directory synchronization failed")
 	}
 	return nil
 }
@@ -68,9 +68,6 @@ func readTaskPlans(o taskOptions) ([]plan, error) {
 }
 
 func deliverTask(ctx context.Context, plans []plan, host, alice, bob *httpapi.Client) error {
-	if len(plans) == 0 {
-		return nil
-	}
 	traceURL, err := host.TraceViewURL(plans[0].Execution.Project, plans[0].Execution.Trace, "command-v1")
 	if err != nil {
 		return err

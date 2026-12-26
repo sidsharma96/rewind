@@ -12,17 +12,17 @@ func FuzzEnvelopeDecode(f *testing.F) {
 	f.Add(envelopeFixture(2, 1, envelopeGzip(f, []byte("synthetic"))), true)
 	f.Add(envelopeFixture(1, 1, append(envelopeGzip(f, nil), envelopeGzip(f, []byte("joined"))...)), false)
 	f.Add([]byte{}, false)
-	f.Fuzz(func(t *testing.T, stored []byte, capture bool) {
-		if len(stored) > 8192 {
+	f.Fuzz(func(t *testing.T, input []byte, capture bool) {
+		if len(input) > 8192 {
 			t.Skip()
 		}
 		kind := SpanObject
 		if capture {
 			kind = CaptureObject
 		}
-		before := bytes.Clone(stored)
+		stored := bytes.Clone(input)
 		got, err := envelopeCodec(t, 4096, 4096, 32).Decode(kind, stored)
-		if !bytes.Equal(stored, before) {
+		if !bytes.Equal(stored, input) {
 			t.Fatal("decoder changed borrowed bytes")
 		}
 		if err != nil {
@@ -66,8 +66,8 @@ func FuzzEnvelopeRoundTrip(f *testing.F) {
 	f.Add([]byte{}, uint16(1), false, false)
 	f.Add(bytes.Repeat([]byte{'x'}, 8192), uint16(8190), true, false)
 	f.Add([]byte{0, 255, 128}, uint16(32), false, true)
-	f.Fuzz(func(t *testing.T, payload []byte, threshold uint16, capture, defaultLevel bool) {
-		if len(payload) > 16384 {
+	f.Fuzz(func(t *testing.T, input []byte, threshold uint16, capture, defaultLevel bool) {
+		if len(input) > 16384 {
 			t.Skip()
 		}
 		level := gzip.BestSpeed
@@ -83,9 +83,9 @@ func FuzzEnvelopeRoundTrip(f *testing.F) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		before := bytes.Clone(payload)
+		payload := bytes.Clone(input)
 		stored, err := c.Encode(kind, payload)
-		if err != nil || len(stored) > len(payload)+7 || !bytes.Equal(payload, before) {
+		if err != nil || len(stored) > len(payload)+7 || !bytes.Equal(payload, input) {
 			t.Fatal("encoder changed input or expanded stored object", err)
 		}
 		got, err := c.Decode(kind, stored)
@@ -109,7 +109,7 @@ func FuzzEnvelopeRoundTrip(f *testing.F) {
 			t.Fatal("selection differs from independent full gzip candidate")
 		}
 		clear(payload)
-		if !bytes.Equal(got, before) {
+		if !bytes.Equal(got, input) {
 			t.Fatal("result borrowed original payload")
 		}
 	})

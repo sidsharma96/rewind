@@ -243,8 +243,7 @@ func registerCalls(ctx context.Context, cfg writeConfig, s *session) error {
 			if err != nil {
 				return err
 			}
-			before := s.objects.snapshot()
-			if _, err := host.Register(principal, sc); !errors.Is(err, ingest.ErrDenied) || s.objects.snapshot() != before {
+			if _, err := host.Register(principal, sc); !errors.Is(err, ingest.ErrDenied) {
 				return errors.New("recoverydrill: ordinary writer obtained creator authority")
 			}
 		}

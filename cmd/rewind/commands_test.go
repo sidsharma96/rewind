@@ -6,6 +6,7 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -21,7 +22,7 @@ import (
 func TestPrivateCredentialCreationAndNoOverwrite(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "token")
 	var out bytes.Buffer
-	if err := run([]string{"token", "--out", path}, &out); err != nil {
+	if err := runContext(t.Context(), []string{"token", "--out", path}, &out); err != nil {
 		t.Fatal(err)
 	}
 	token, err := os.ReadFile(path)
@@ -32,7 +33,7 @@ func TestPrivateCredentialCreationAndNoOverwrite(t *testing.T) {
 		t.Fatal("raw credential printed")
 	}
 	before := append([]byte(nil), token...)
-	if err := run([]string{"token", "--out", path}, &out); err == nil {
+	if err := runContext(t.Context(), []string{"token", "--out", path}, &out); err == nil {
 		t.Fatal("token replaced")
 	}
 	after, _ := os.ReadFile(path)
@@ -161,7 +162,7 @@ func TestNativeServiceStartupHTTP1AndJoinedShutdown(t *testing.T) {
 
 func TestHelpDescribesImplementedEntryPoints(t *testing.T) {
 	var out bytes.Buffer
-	if err := run([]string{"help"}, &out); err != nil {
+	if err := runContext(t.Context(), []string{"help"}, &out); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(out.String(), "save-capture") || strings.Contains(out.String(), "Storage and replay are not implemented") {
@@ -171,7 +172,7 @@ func TestHelpDescribesImplementedEntryPoints(t *testing.T) {
 
 func TestDiagnoseRulesArePublishedVerbatimAndFlagsBounded(t *testing.T) {
 	var out bytes.Buffer
-	if err := run([]string{"diagnose", "--rules"}, &out); err != nil {
+	if err := runContext(t.Context(), []string{"diagnose", "--rules"}, &out); err != nil {
 		t.Fatal(err)
 	}
 	doc, err := os.ReadFile("../../engineering/DIAGNOSIS.md")
@@ -181,17 +182,32 @@ func TestDiagnoseRulesArePublishedVerbatimAndFlagsBounded(t *testing.T) {
 	if out.String() != diagnosisRules || !strings.Contains(string(doc), "```text\n"+diagnosisRules+"```") {
 		t.Fatal("printed rules and engineering/DIAGNOSIS.md differ")
 	}
+	if err := runContext(t.Context(), []string{"diagnose", "--rules", "--trace", "x"}, &out); !errors.Is(err, errArguments) {
+		t.Errorf("--rules with trace: %v", err)
+	}
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"items":[],"next":""}`))
+	}))
+	defer server.Close()
+	dir := t.TempDir()
+	ca, token := filepath.Join(dir, "ca"), filepath.Join(dir, "token")
+	if err := os.WriteFile(ca, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw}), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(token, []byte(strings.Repeat("a", 64)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	base := []string{"diagnose", "--endpoint", server.URL, "--ca-file", ca, "--token-file", token, "--trace", strings.Repeat("1", 32), "--project", "a"}
+	if err := runContext(t.Context(), base, &out); err != nil {
+		t.Fatal("valid diagnosis:", err)
+	}
 	for _, args := range [][]string{
-		{"diagnose", "--rules", "--trace", "x"},
-		{"diagnose", "--max-spans", "0"},
-		{"diagnose", "--max-spans", "10001"},
-		{"diagnose", "--interpret", "guess"},
-		{"diagnose", "--timeout", "1ms"},
-		{"diagnose", "--project", "a", "--project-hex", "61"},
-		{"diagnose", "extra"},
+		{"--max-spans", "0"}, {"--max-spans", "10001"}, {"--interpret", "guess"},
+		{"--timeout", "1ms"}, {"--timeout", "31m"}, {"--project-hex", "61"}, {"extra"},
 	} {
-		if err := run(args, &out); err == nil {
-			t.Errorf("accepted %v", args)
+		if err := runContext(t.Context(), append(base, args...), &out); !errors.Is(err, errArguments) {
+			t.Errorf("%v: want argument error, got %v", args, err)
 		}
 	}
 }

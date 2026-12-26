@@ -100,8 +100,8 @@ func TestGzipIndependentLimits(t *testing.T) {
 }
 
 func TestGzipInvalidLimits(t *testing.T) {
-	encoded := gzipFixture(t, []byte("synthetic"))
-	for _, limits := range [][2]int{{0, 1}, {-1, 1}, {1, 0}, {1, -1}, {len(encoded), int(^uint(0) >> 1)}} {
+	encoded := gzipFixture(t, nil)
+	for _, limits := range [][2]int{{0, 1}, {-1, 1}, {len(encoded), 0}, {len(encoded), -1}, {len(encoded), int(^uint(0) >> 1)}} {
 		if got, err := expandGzip(encoded, limits[0], limits[1]); !errors.Is(err, errInvalid) || got != nil {
 			t.Fatal("invalid limits returned output or wrong error")
 		}

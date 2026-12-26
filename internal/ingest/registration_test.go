@@ -3,6 +3,7 @@ package ingest
 import (
 	"context"
 	"errors"
+	"maps"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -70,11 +71,7 @@ func (m *modelOwnershipCatalog) RegisterOwnership(ctx context.Context, proposed 
 func (m *modelOwnershipCatalog) snapshot() map[Execution]Registration {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	copy := make(map[Execution]Registration, len(m.bindings))
-	for e, reg := range m.bindings {
-		copy[e] = reg
-	}
-	return copy
+	return maps.Clone(m.bindings)
 }
 
 func trustedRegistrar(principal string) registrationAuthFunc {

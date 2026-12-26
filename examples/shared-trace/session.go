@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"os"
@@ -65,10 +66,10 @@ type sessionBlock struct {
 }
 
 // DecodeDocument rejects duplicate JSON keys and malformed JSON before this
-// projection reads known fields. Unknown CLI metadata is retained, not interpreted.
+// case-sensitive projection reads known fields. Unknown CLI metadata is retained, not interpreted.
 func sessionJSON(raw []byte, dst any) error {
 	var fields map[string]json.RawMessage
-	if httpapi.DecodeDocument(raw, &fields) != nil || fields == nil || json.Unmarshal(raw, dst) != nil {
+	if httpapi.DecodeDocument(raw, &fields) != nil || fields == nil || jsonv2.Unmarshal(raw, dst) != nil {
 		return errors.New("invalid CLI JSON object")
 	}
 	return nil
@@ -175,7 +176,7 @@ func parseSession(raw []byte) ([]sessionCall, []byte, bool, error) {
 						var options struct {
 							Background *bool `json:"run_in_background"`
 						}
-						if e.Agent != "" || handoff != "" || json.Unmarshal(block.Input, &options) != nil || options.Background == nil || *options.Background {
+						if e.Agent != "" || handoff != "" || jsonv2.Unmarshal(block.Input, &options) != nil || options.Background == nil || *options.Background {
 							return bad()
 						}
 						handoff = block.ID

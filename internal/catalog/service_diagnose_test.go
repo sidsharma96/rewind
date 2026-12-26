@@ -65,30 +65,7 @@ func TestNativeDiagnoseCommandShowsCoverageAndGaps(t *testing.T) {
 	objects := httptest.NewServer(&publicationObjects{data: make(map[string][]byte)})
 	t.Cleanup(objects.Close)
 	spans := nativeSpans(t, f.c, objects, auth, 32768)
-	envelope, err := record.NewEnvelopeCodec(record.EnvelopeLimits{MaxStoredBytes: 4096, MaxExpandedBytes: 4096}, record.DefaultCompressionPolicy())
-	if err != nil {
-		t.Fatal(err)
-	}
-	codec, err := record.NewCaptureCodec(record.CaptureLimits{MaxMetadataBytes: 512, MaxBodyBytes: 2048}, envelope)
-	if err != nil {
-		t.Fatal(err)
-	}
-	captures, err := ingest.NewCaptures(spans, codec)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// Two candidates per page forces the command to follow continuations.
-	reader, err := ingest.NewTraceReader(spans, ingest.TraceLimits{MaxCandidates: 2, MaxStoredBytes: 16384, OperationTimeout: 5 * time.Second})
-	if err != nil {
-		t.Fatal(err)
-	}
-	server := httptest.NewUnstartedServer(nil)
-	origin := "https://" + server.Listener.Addr().String()
-	handler, err := httpapi.New(origin, httpapi.Limits{MaxActive: 4, MaxLoginActive: 1, MaxRequestBytes: 1 << 20, MaxResponseBytes: 1 << 20, Timeout: 5 * time.Second}, credentials, sessions, registrar, spans, captures, reader, nativeMetadataCodec(t))
-	if err != nil {
-		t.Fatal(err)
-	}
-	server.Config.Handler = handler
+	server, origin := newCommandServer(t, spans, credentials, sessions, registrar)
 	server.StartTLS()
 	t.Cleanup(server.Close)
 	ca := filepath.Join(dir, "ca.pem")
@@ -155,9 +132,7 @@ func TestNativeDiagnoseCommandShowsCoverageAndGaps(t *testing.T) {
 	}
 
 	cli := filepath.Join(dir, "rewind")
-	if out, err := exec.CommandContext(ctx, "go", "build", "-o", cli, "../../cmd/rewind").CombinedOutput(); err != nil {
-		t.Fatalf("build test executable: %s", out)
-	}
+	buildTestBinary(t, cli, "../../cmd/rewind")
 	diagnose := func(token string, extra ...string) (string, error) {
 		args := append([]string{"diagnose", "--endpoint", origin, "--token-file", filepath.Join(dir, token), "--ca-file", ca,
 			"--project", f.r.Execution.Tenant, "--trace", trace}, extra...)
@@ -175,7 +150,7 @@ func TestNativeDiagnoseCommandShowsCoverageAndGaps(t *testing.T) {
 		"spans with no capture saved: #004",
 		"link 00000000000000ff (not found in this read) of #004",
 		"error (code 2): metricsctl.query x2 -> #002, #003",
-		"same owner bob, metricsctl.query x2: #002 ERROR, #003 ERROR",
+		"same owner bob (run " + f.r.Owner.Run + "), metricsctl.query x2: #002 ERROR, #003 ERROR",
 		"#005 item state no_span span=00000000000000b5",
 		"    | partial",
 		`busy\u{1b}[2J`,
@@ -187,8 +162,10 @@ func TestNativeDiagnoseCommandShowsCoverageAndGaps(t *testing.T) {
 	if strings.Contains(out, "\x1b") {
 		t.Fatal("terminal control byte reached output")
 	}
-	if strings.Index(out, "alice.plan") > strings.Index(out, "alice.answer") {
-		t.Fatal("not in reported start order")
+	_, spanList, found := strings.Cut(out, "\nSPANS (reported start order")
+	plan, answer := strings.Index(spanList, "alice.plan"), strings.Index(spanList, "alice.answer")
+	if !found || plan < 0 || answer < 0 || plan >= answer {
+		t.Fatal("expected alice.plan before alice.answer in the span list")
 	}
 
 	limited, err := diagnose("reader", "--max-spans", "3")

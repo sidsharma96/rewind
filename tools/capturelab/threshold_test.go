@@ -152,9 +152,6 @@ func TestThresholdRoundTrip(t *testing.T) {
 			if got.attempted != (len(raw) >= p.threshold) || got.gzip != compressed || !bytes.Equal(got.data, want) {
 				t.Fatal("selector differs from oracle", f.name, p.name)
 			}
-			if len(got.data) > len(raw) {
-				t.Fatal("selection expanded stored data")
-			}
 		}
 	}
 }

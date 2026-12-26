@@ -274,9 +274,7 @@ func jsonValue(d *json.Decoder, depth int, target reflect.Type) error {
 			keys[key] = true
 			var child reflect.Type
 			if fields != nil {
-				var known bool
-				field, exists := fields[key]
-				known = exists
+				field, known := fields[key]
 				child = field.kind
 				if !known {
 					return ErrProtocol

@@ -68,8 +68,8 @@ func TestExactReadIntegrityAndBodyClosure(t *testing.T) {
 		{name: "wrong hash", body: "wrong", expectedBytes: 5, want: ingest.ErrIntegrity, maxRead: 5},
 		{name: "truncated", body: "righ", expectedBytes: 5, want: ingest.ErrIntegrity, maxRead: 4},
 		{name: "excess", body: strings.Repeat("x", 1000), expectedBytes: 5, want: ingest.ErrIntegrity, maxRead: 6},
-		{name: "oversized header", body: "right", advertised: newInt(6), expectedBytes: 5, want: ingest.ErrIntegrity},
-		{name: "short header", body: "right", advertised: newInt(4), expectedBytes: 5, want: ingest.ErrIntegrity},
+		{name: "oversized header", body: "right", advertised: new(6), expectedBytes: 5, want: ingest.ErrIntegrity},
+		{name: "short header", body: "right", advertised: new(4), expectedBytes: 5, want: ingest.ErrIntegrity},
 		{name: "matching hash short expectation", body: "right", expectedBytes: 4, want: ingest.ErrIntegrity, maxRead: 5},
 		{name: "matching hash long expectation", body: "right", expectedBytes: 6, want: ingest.ErrIntegrity, maxRead: 5},
 		{name: "empty expectation refuses bytes", body: "right", expectedBytes: 0, want: ingest.ErrIntegrity, maxRead: 1},
@@ -101,7 +101,7 @@ func TestExactReadIntegrityAndBodyClosure(t *testing.T) {
 		})
 	}
 }
-func newInt(n int) *int { return &n }
+
 func TestControlXMLIsBoundedBeforeSDKDecode(t *testing.T) {
 	b := &probeBody{reader: strings.NewReader("<Error><Code>NoSuchKey</Code><Message>private</Message></Error>" + strings.Repeat("x", int(controlBodyLimit)))}
 	s := probeStore(t, 404, b, http.Header{"Content-Type": {"application/xml"}})

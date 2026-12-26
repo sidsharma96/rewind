@@ -3,22 +3,21 @@
 package main
 
 import (
+	"bytes"
 	"flag"
 	"fmt"
-	"html"
+	"io"
 	"io/fs"
 	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
+
+	"golang.org/x/net/html"
 )
 
-var (
-	markdownLink = regexp.MustCompile(`\[[^\]]*\]\(([^\s)]+)\)`)
-	htmlLink     = regexp.MustCompile(`(?i)\b(?:href|src)\s*=\s*["']([^"']+)["']`)
-	htmlID       = regexp.MustCompile(`(?i)\b(?:id|name)\s*=\s*["']([^"']+)["']`)
-)
+var markdownLink = regexp.MustCompile(`\[[^\]]*\]\(([^\s)]+)\)`)
 
 func main() {
 	src := flag.String("src", "docs/src", "book source directory")
@@ -87,7 +86,7 @@ func checkInventory(root string) error {
 }
 
 func checkSite(root string) error {
-	pages := map[string][]byte{}
+	pages := map[string][]string{}
 	ids := map[string]map[string]bool{}
 	err := filepath.WalkDir(root, func(name string, entry fs.DirEntry, err error) error {
 		if err != nil {
@@ -107,12 +106,32 @@ func checkSite(root string) error {
 		if err != nil {
 			return err
 		}
-		pages[rel] = data
+		pages[rel] = nil
 		ids[rel] = map[string]bool{}
-		for _, match := range htmlID.FindAllSubmatch(data, -1) {
-			ids[rel][html.UnescapeString(string(match[1]))] = true
+		tokens := html.NewTokenizer(bytes.NewReader(data))
+		for {
+			switch tokens.Next() {
+			case html.ErrorToken:
+				if tokens.Err() == io.EOF {
+					return nil
+				}
+				return tokens.Err()
+			case html.StartTagToken, html.SelfClosingTagToken:
+				tag := tokens.Token()
+				for _, attr := range tag.Attr {
+					switch attr.Key {
+					case "id":
+						ids[rel][attr.Val] = true
+					case "name":
+						if tag.Data == "a" {
+							ids[rel][attr.Val] = true
+						}
+					case "href", "src":
+						pages[rel] = append(pages[rel], attr.Val)
+					}
+				}
+			}
 		}
-		return nil
 	})
 	if err != nil {
 		return err
@@ -120,9 +139,9 @@ func checkSite(root string) error {
 	if len(pages) == 0 {
 		return fmt.Errorf("no HTML pages in %s", root)
 	}
-	for page, data := range pages {
-		for _, match := range htmlLink.FindAllSubmatch(data, -1) {
-			if err := checkTarget(root, page, html.UnescapeString(string(match[1])), ids); err != nil {
+	for page, links := range pages {
+		for _, link := range links {
+			if err := checkTarget(root, page, link, ids); err != nil {
 				return fmt.Errorf("%s: %w", page, err)
 			}
 		}

@@ -13,6 +13,11 @@ import (
 	"syscall"
 )
 
+var (
+	errArguments    = errors.New("recoverydrill: invalid command arguments")
+	errUnknownPhase = errors.New("recoverydrill: unknown phase")
+)
+
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -30,7 +35,7 @@ func run(ctx context.Context, args []string, out, diagnostics io.Writer) error {
 	dir := flags.String("out-dir", "", "new protected prepare output directory")
 	withhold := flags.Bool("withhold-final-ack", false, "withhold final application acknowledgment")
 	if flags.Parse(args) != nil || flags.NArg() != 0 || *path == "" || *phase != "prepare" && *dir != "" || *withhold && *phase != "write" {
-		return errors.New("recoverydrill: invalid command arguments")
+		return errArguments
 	}
 	ctx, cancel := context.WithTimeout(ctx, phaseTimeout)
 	defer cancel()
@@ -55,7 +60,10 @@ func run(ctx context.Context, args []string, out, diagnostics io.Writer) error {
 			return err
 		}
 		defer pool.Close()
-		if err := setup(ctx, cfg, pool); err != nil {
+		if err := installSchema(ctx, cfg, pool); err != nil {
+			return err
+		}
+		if err := grantAccess(ctx, cfg, pool); err != nil {
 			return err
 		}
 		_, err = fmt.Fprintln(out, `{"type":"setup"}`)
@@ -97,6 +105,6 @@ func run(ctx context.Context, args []string, out, diagnostics io.Writer) error {
 		defer closeObjects()
 		return read(ctx, cfg, s, out)
 	default:
-		return errors.New("recoverydrill: unknown phase")
+		return errUnknownPhase
 	}
 }

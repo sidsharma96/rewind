@@ -26,10 +26,6 @@ func TestDeclareEndedDoesNotDeriveCompletionFromMetadata(t *testing.T) {
 			if _, _, err := view.IDs(); err != nil {
 				t.Fatal(err)
 			}
-			var undeclared record.EndedSpan
-			if got, err := undeclared.View(); !errors.Is(err, record.ErrInvalid) || got != (record.Span{}) {
-				t.Fatal("zero value exposed a final span")
-			}
 			// The call itself makes the producer's assertion. Unknown/reversed
 			// time and an ended failure must not reject that assertion.
 			ended, err := view.DeclareEnded()

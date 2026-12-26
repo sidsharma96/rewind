@@ -74,11 +74,9 @@ func TestNativeTraceScanOrderedPlan(t *testing.T) {
 		if _, _, err := f.c.RegisterOwnership(t.Context(), r); err != nil {
 			t.Fatal(err)
 		}
-		id := spanID(r.Execution)
-		id.Kind = ingest.CaptureRecord
 		other := f
 		other.r = r
-		if _, err := f.c.Publish(t.Context(), other.reference(id.Kind, "capture"), writer); err != nil {
+		if _, err := f.c.Publish(t.Context(), other.reference(ingest.CaptureRecord, "capture"), writer); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -101,7 +99,6 @@ func TestNativeTraceScanOrderedPlan(t *testing.T) {
 	if err := rows.Err(); err != nil {
 		t.Fatal(err)
 	}
-	rows.Close()
 	joined := strings.Join(plan, "\n")
 	t.Log("observed plan (not a physical-work guarantee):\n" + joined)
 	// A planner may choose differently on another installation. Correctness and

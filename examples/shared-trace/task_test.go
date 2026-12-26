@@ -3,6 +3,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/base64"
 	"encoding/json"
 	"os"
@@ -57,14 +58,20 @@ func TestTaskFailedSearchIsReportedAndSaved(t *testing.T) {
 	if json.Unmarshal(raw, &command) != nil || command.ExitCode == nil || *command.ExitCode != 17 || *plans[2].Capture.Response.State != "present" {
 		t.Fatal("failed search lost complete evidence")
 	}
-	raw, _ = base64.StdEncoding.DecodeString(*plans[3].Capture.Request.Data)
+	raw, err = base64.StdEncoding.DecodeString(*plans[3].Capture.Request.Data)
 	var request modelRequest
-	if json.Unmarshal(raw, &request) != nil || !strings.Contains(string(request.Input), "selected edition unavailable") || strings.Contains(string(raw), "never-forward") {
+	if err != nil || json.Unmarshal(raw, &request) != nil || !strings.Contains(string(request.Input), "selected edition unavailable") || strings.Contains(string(request.Input), "never-forward") || strings.Contains(string(raw), "never-forward") {
 		t.Fatal("report missed actual failure or forwarded secret")
 	}
-	raw, _ = base64.StdEncoding.DecodeString(*plans[4].Capture.Response.Data)
-	if !strings.Contains(string(raw), "stdout") {
-		t.Fatal("answer observation absent")
+	raw, err = base64.StdEncoding.DecodeString(*plans[4].Capture.Response.Data)
+	var answer searchResult
+	var output struct {
+		Result  string `json:"result"`
+		IsError *bool  `json:"is_error"`
+	}
+	if err != nil || json.Unmarshal(raw, &answer) != nil || json.Unmarshal(answer.Stdout, &output) != nil ||
+		output.IsError == nil || *output.IsError || !strings.Contains(output.Result, "requested fact remains unknown") || !strings.Contains(output.Result, "Bob reported: Search failed: selected edition unavailable") {
+		t.Fatal("answer did not carry Bob's actual failure")
 	}
 	if err := os.Remove(o.ModelBinary); err != nil {
 		t.Fatal(err)
@@ -82,7 +89,7 @@ func TestTaskFailedSearchIsReportedAndSaved(t *testing.T) {
 }
 
 func TestTaskModelFailureAndInvalidQueryKeepPrefix(t *testing.T) {
-	for _, mode := range []string{"failed", "invalid", "outer"} {
+	for _, mode := range []string{"failed", "invalid", "outer", "case-variant"} {
 		t.Run(mode, func(t *testing.T) {
 			o, m, s := taskFixture(t)
 			if err := os.WriteFile(filepath.Join(os.Getenv("HOME"), "model-fixture-mode"), []byte(mode), 0600); err != nil {
@@ -114,16 +121,72 @@ func TestTaskRefusesTornOrWrongScopePlans(t *testing.T) {
 		t.Fatal("task scope changed")
 	}
 	file := filepath.Join(o.Directory, taskPlanName(4))
+	fifth, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(file, []byte("["), 0600); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := readTaskPlans(o); err == nil {
 		t.Fatal("torn observation accepted")
 	}
-	if err := os.WriteFile(filepath.Join(o.Directory, "06.plan"), []byte("[]"), 0600); err != nil {
+	if err := os.WriteFile(file, fifth, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := readTaskPlans(o); err == nil {
-		t.Fatal("unbounded plan count accepted")
+	if plans, err := readTaskPlans(o); err != nil || len(plans) != 5 {
+		t.Fatal("five restored observations must be valid", err)
+	}
+	if err := os.WriteFile(filepath.Join(o.Directory, "06.plan"), fifth, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readTaskPlans(o); err == nil || err.Error() != "task directory must hold 1..5 saved observations" {
+		t.Fatal("sixth valid plan was not refused by the count check", err)
+	}
+}
+
+func TestTaskLargeSearchKeepsCaptureAndBoundsReport(t *testing.T) {
+	o, m, s := taskFixture(t)
+	if err := os.WriteFile(filepath.Join(os.Getenv("HOME"), "model-fixture-mode"), []byte("large"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := prepareTask(t.Context(), o, "Question", m, s); err != nil {
+		t.Fatal(err)
+	}
+	plans, err := readTaskPlans(o)
+	if err != nil || len(plans) != 5 {
+		t.Fatal("task did not finish", err)
+	}
+	raw, err := base64.StdEncoding.DecodeString(*plans[2].Capture.Response.Data)
+	var saved searchResult
+	if err != nil || json.Unmarshal(raw, &saved) != nil || *plans[2].Capture.Response.State != "present" ||
+		!bytes.Equal(saved.Stdout, bytes.Repeat([]byte{'x'}, 64<<10)) || !bytes.Equal(saved.Stderr, bytes.Repeat([]byte{255}, 64<<10)) {
+		t.Fatal("projection changed the saved command")
+	}
+	raw, err = base64.StdEncoding.DecodeString(*plans[3].Capture.Request.Data)
+	var request modelRequest
+	var report struct {
+		Notice  string       `json:"projection_notice"`
+		Command searchResult `json:"command_observation"`
+		Text    string       `json:"stdout_utf8"`
+		Binary  *string      `json:"stderr_utf8"`
+	}
+	if err != nil || json.Unmarshal(raw, &request) != nil || len(request.Input) > 128<<10 || json.Unmarshal(request.Input, &report) != nil ||
+		report.Notice == "" || report.Command.Outcome != "exited" || report.Text != string(saved.Stdout[:4096]) || report.Binary != nil ||
+		!bytes.Equal(report.Command.Stdout, saved.Stdout[:4096]) || !bytes.Equal(report.Command.Stderr, saved.Stderr[:4096]) {
+		t.Fatal("report did not identify and retain bounded text and binary prefixes")
+	}
+}
+
+func TestModelInputBoundsEscapingWithoutSplittingRunes(t *testing.T) {
+	handoff := strings.Repeat("a", 4095) + "雪" + strings.Repeat("<", 64<<10-4098)
+	query := strings.Repeat("&", 4096)
+	stdout := strings.Repeat("\x01", 64<<10)
+	input := map[string]any{"handoff": handoff, "query": query, "stdout_utf8": stdout, "stderr_utf8": stdout,
+		"command_observation": searchResult{Stdout: []byte(stdout), Stderr: []byte(stdout)}}
+	raw, err := modelInput(input)
+	var got map[string]any
+	if err != nil || len(raw) > 128<<10 || json.Unmarshal(raw, &got) != nil || got["query"] != query || got["handoff"] != handoff[:4095] || got["projection_notice"] == nil {
+		t.Fatal("escaped evidence changed the query, split a rune or exceeded the input bound", err)
 	}
 }

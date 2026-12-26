@@ -6,11 +6,14 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"io"
+	"maps"
 	"os"
 	"strconv"
 	"time"
+	"unicode/utf8"
 
 	"github.com/sidsharma96/rewind/internal/httpapi"
 	"github.com/sidsharma96/rewind/internal/record"
@@ -43,7 +46,7 @@ func fingerprintExecutable(path string) (executableInfo, error) {
 }
 
 func modelEnvironment() []string {
-	var out []string
+	out := []string{} // A nil Cmd.Env would inherit the entire parent environment.
 	for _, name := range []string{"PATH", "HOME", "USER", "LOGNAME", "SHELL", "XDG_CONFIG_HOME", "ANTHROPIC_API_KEY"} {
 		if value, ok := os.LookupEnv(name); ok {
 			out = append(out, name+"="+value)
@@ -61,9 +64,45 @@ type modelRequest struct {
 	Input      []byte         `json:"stdin"`
 }
 
-func prepareModel(ctx context.Context, o taskOptions, info executableInfo, name, owner, system string, input any, traceText, parentText string, links []string) (plan, string, error) {
-	stdin, err := json.Marshal(input)
-	if err != nil || len(stdin) > 128<<10 {
+const modelInputLimit = 128 << 10
+
+// The largest report carries four strings (query, handoff and two streams)
+// plus both streams as Base64. Even if every text byte escapes to six bytes,
+// 4 KiB per field leaves room for the fixed metadata and the omission notice.
+func modelInput(input map[string]any) ([]byte, error) {
+	full, err := json.Marshal(input)
+	if err != nil || len(full) <= modelInputLimit {
+		return full, err
+	}
+	prefix := func(b []byte) []byte {
+		end := 4096
+		if len(b) <= end {
+			return b
+		}
+		if utf8.Valid(b) {
+			for !utf8.RuneStart(b[end]) {
+				end--
+			}
+		}
+		return b[:end]
+	}
+	preview := maps.Clone(input)
+	for key, value := range input {
+		switch v := value.(type) {
+		case string:
+			preview[key] = string(prefix([]byte(v)))
+		case searchResult:
+			v.Stdout, v.Stderr = prefix(v.Stdout), prefix(v.Stderr)
+			preview[key] = v
+		}
+	}
+	preview["projection_notice"] = "Incomplete evidence: prior outputs are limited to their first 4096 bytes. Report omissions explicitly."
+	return json.Marshal(preview)
+}
+
+func prepareModel(ctx context.Context, o taskOptions, info executableInfo, name, owner, system string, input map[string]any, traceText, parentText string, links []string) (plan, string, error) {
+	stdin, err := modelInput(input)
+	if err != nil || len(stdin) > modelInputLimit {
 		return plan{}, "", errors.New("model input exceeds bound")
 	}
 	args := []string{"-p", "--model", o.Model, "--effort", "low", "--safe-mode", "--restricted", "--strict-mcp-config", "--mcp-config", `{"mcpServers":{}}`, "--no-session-persistence", "--no-chrome", "--disable-slash-commands", "--tools", "", "--permission-mode", "dontAsk", "--system-prompt", system, "--output-format", "json", "--max-budget-usd", "1"}
@@ -97,7 +136,7 @@ func prepareModel(ctx context.Context, o taskOptions, info executableInfo, name,
 	}
 	text := ""
 	var workErr error
-	if commandErr != nil || !launched || result.Outcome != "exited" || result.ExitCode == nil || *result.ExitCode != 0 || json.Unmarshal(result.Stdout, &envelope) != nil || envelope.IsError == nil || *envelope.IsError || envelope.Result == nil || *envelope.Result == "" {
+	if commandErr != nil || !launched || result.Outcome != "exited" || result.ExitCode == nil || *result.ExitCode != 0 || jsonv2.Unmarshal(result.Stdout, &envelope) != nil || envelope.IsError == nil || *envelope.IsError || envelope.Result == nil || *envelope.Result == "" {
 		workErr = errors.New("model step failed or returned unavailable output; observations saved")
 	} else {
 		text = *envelope.Result

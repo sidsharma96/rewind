@@ -13,7 +13,9 @@ func TestIndexCannotHidePrivateOrOversizedStagedContent(t *testing.T) {
 		data string
 	}{
 		{"docs/private.md", "private"},
-		{"review/upstream.json", "{}"},
+		{"review/upstream.md", "private"},
+		{"AGENTS.md", "private"}, {"agents/REVIEW.md", "private"},
+		{".codex/settings.toml", "local"}, {".entire/metadata/state", "local"},
 		{"capture.JSON", "{}"},
 		{"nested/.env.local", "TOKEN=fixture"},
 		{"large.txt", strings.Repeat("x", maxSourceBytes+1)},
@@ -52,10 +54,16 @@ func TestIndexAcceptsSourceWithoutPrivateBook(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "main.go"), []byte("package main\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := git(root, "add", "main.go"); err != nil {
+	if err := os.Mkdir(filepath.Join(root, ".entire"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	if n, err := checkIndex(root); err != nil || n != 1 {
+	if err := os.WriteFile(filepath.Join(root, ".entire/.gitignore"), []byte("tmp/\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := git(root, "add", "main.go", ".entire/.gitignore"); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := checkIndex(root); err != nil || n != 2 {
 		t.Fatalf("count %d: %v", n, err)
 	}
 }

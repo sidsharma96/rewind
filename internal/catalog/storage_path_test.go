@@ -113,15 +113,22 @@ func (a publicationAuthorizer) AuthorizeRead(_ context.Context, project string) 
 	}
 	return "reader", nil
 }
-func composedStore(t *testing.T, c ingest.Catalog, server *httptest.Server, authorizer publicationAuthorizer) *ingest.Store {
+
+func nativeObjectStore(t *testing.T, server *httptest.Server, maxBytes int) *objectstore.Store {
 	t.Helper()
 	client := s3.New(s3.Options{Region: "auto", BaseEndpoint: aws.String(server.URL), UsePathStyle: true, HTTPClient: server.Client(), Credentials: aws.CredentialsProviderFunc(func(context.Context) (aws.Credentials, error) {
 		return aws.Credentials{AccessKeyID: "synthetic", SecretAccessKey: "synthetic"}, nil
 	})})
-	objects, err := objectstore.New(client, "test-bucket", objectstore.Limits{MaxBytes: 4096, MaxActive: 4, OperationTimeout: 5 * time.Second})
+	objects, err := objectstore.New(client, "test-bucket", objectstore.Limits{MaxBytes: maxBytes, MaxActive: 4, OperationTimeout: 5 * time.Second})
 	if err != nil {
 		t.Fatal(err)
 	}
+	return objects
+}
+
+func composedStore(t *testing.T, c ingest.Catalog, server *httptest.Server, authorizer publicationAuthorizer) *ingest.Store {
+	t.Helper()
+	objects := nativeObjectStore(t, server, 4096)
 	store, err := ingest.New(authorizer, objects, c, ingest.Limits{MaxRecordBytes: 4096, MaxActive: 4})
 	if err != nil {
 		t.Fatal(err)
@@ -130,11 +137,7 @@ func composedStore(t *testing.T, c ingest.Catalog, server *httptest.Server, auth
 }
 func spanPayload(t *testing.T, f fixture) []byte {
 	t.Helper()
-	view := record.Span{Metadata: &tracepb.Span{TraceId: f.r.Execution.Trace[:], SpanId: f.r.Execution.Span[:], Name: "batch-worker", StartTimeUnixNano: 1, EndTimeUnixNano: 2, Status: &tracepb.Status{Code: tracepb.Status_STATUS_CODE_ERROR, Message: "synthetic failed call"}, Links: []*tracepb.Span_Link{{}}}}
-	ended, err := view.DeclareEnded()
-	if err != nil {
-		t.Fatal(err)
-	}
+	ended := recoveryEnded(t, f.r)
 	declared, err := ended.View()
 	if err != nil {
 		t.Fatal(err)

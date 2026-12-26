@@ -88,7 +88,7 @@ func serverCommand(ctx context.Context, name string, args []string, out io.Write
 		return err
 	}
 	var cfg serviceConfig
-	if decodeInput(data, &cfg) != nil {
+	if httpapi.DecodeDocument(data, &cfg) != nil {
 		return errArguments
 	}
 	database, err := cfg.validate()

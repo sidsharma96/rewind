@@ -61,15 +61,10 @@ type recoveryPublication struct {
 
 func (c *recoveryPublication) Publish(ctx context.Context, ref ingest.Reference, a ingest.Attribution) (ingest.Receipt, error) {
 	if ref.Identity.Kind == ingest.CaptureRecord && c.fault == "before-publish" {
-		phase := "publishing"
-		if c.fault == "before-publish" {
-			phase = "uploaded"
-		}
-		recoverySend(c.t, c.out, recoveryEvent{Phase: phase})
-		var command recoveryEvent
-		if err := c.in.Decode(&command); err != nil || !command.Resume || c.fault == "before-publish" {
-			return ingest.Receipt{}, errors.New("publication barrier interrupted")
-		}
+		recoverySend(c.t, c.out, recoveryEvent{Phase: "uploaded"})
+		// The parent kills this worker while it waits on the control pipe.
+		_ = c.in.Decode(&recoveryEvent{})
+		return ingest.Receipt{}, errors.New("publication barrier interrupted")
 	}
 	return c.Catalog.Publish(ctx, ref, a)
 }

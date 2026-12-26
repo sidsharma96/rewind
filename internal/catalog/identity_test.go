@@ -72,7 +72,7 @@ func TestBinaryKeysPersistAsRawBytes(t *testing.T) {
 	if !bytes.Equal(rawTrace, r.Execution.Trace[:]) || !bytes.Equal(rawSpan, r.Execution.Span[:]) {
 		t.Fatal("SQL key is not the exact raw binary ID")
 	}
-	// Seed a receipt through trusted setup, not a claim of implemented Publish.
+	// Seed a receipt through trusted setup.
 	f.r = r
 	original := f.seedRecord(t, ingest.SpanRecord, false, false)
 	freshPool, err := pgxpool.NewWithConfig(t.Context(), f.pool.Config())

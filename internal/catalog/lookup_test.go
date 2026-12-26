@@ -178,15 +178,18 @@ func TestLookupExpiryRestartRechecksPermissionAndState(t *testing.T) {
 				f.policy(t, "UPDATE "+f.c.table("records")+" SET expires_at=expires_at+interval '200 years',marker_until=marker_until+interval '200 years'")
 			}
 			r, restart, err = f.c.lookupAttempt(t.Context(), id, "reader", true)
-			want := ingest.ErrExpired
+			var wantReceipt ingest.Receipt
+			wantErr := ingest.ErrExpired
 			if action == "deny" {
-				want = ingest.ErrDenied
+				wantErr = ingest.ErrDenied
 			}
 			if action == "clock_before_deadline" {
-				want = nil
+				wantErr = nil
+				wantReceipt = original
+				wantReceipt.ExpiresAt = original.ExpiresAt.AddDate(200, 0, 0)
 			}
-			if !errors.Is(err, want) || restart {
-				t.Fatalf("recheck=%v,%v", restart, err)
+			if !errors.Is(err, wantErr) || restart || r != wantReceipt {
+				t.Fatalf("recheck=%+v, restart=%v, err=%v; want %+v, false, %v", r, restart, err, wantReceipt, wantErr)
 			}
 			var saved bool
 			if err = f.pool.QueryRow(t.Context(), "SELECT expired FROM "+f.c.table("records")).Scan(&saved); err != nil {

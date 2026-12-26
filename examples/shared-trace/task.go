@@ -102,7 +102,7 @@ func prepareTask(ctx context.Context, o taskOptions, question string, model, sea
 		observed = append(observed, p)
 		return nil
 	}
-	modelStep := func(name, owner, system string, input any, parent string, links []string) (string, error) {
+	modelStep := func(name, owner, system string, input map[string]any, parent string, links []string) (string, error) {
 		if err := ctx.Err(); err != nil {
 			return "", err
 		}
@@ -171,9 +171,13 @@ func prepareTask(ctx context.Context, o taskOptions, question string, model, sea
 		return err
 	}
 	// Give the model a display projection only for valid UTF-8; raw bytes stay captured.
-	toolInput := map[string]any{"handoff": handoff, "query": selected.Query, "tool_execution": p.Execution, "response_state": p.Capture.Response.State, "command_observation": json.RawMessage(optionalJSON(tool))}
-	var command searchResult
-	if len(tool) > 0 && json.Unmarshal(tool, &command) == nil {
+	toolInput := map[string]any{"handoff": handoff, "query": selected.Query, "tool_execution": p.Execution, "response_state": p.Capture.Response.State, "command_observation": nil}
+	if len(tool) > 0 {
+		var command searchResult
+		if err := json.Unmarshal(tool, &command); err != nil {
+			return err
+		}
+		toolInput["command_observation"] = command
 		if utf8.Valid(command.Stdout) {
 			toolInput["stdout_utf8"] = string(command.Stdout)
 		}
@@ -188,13 +192,6 @@ func prepareTask(ctx context.Context, o taskOptions, question string, model, sea
 	}
 	_, err = modelStep("alice.answer", "alice", answerPrompt, map[string]any{"task": question, "earlier_handoff": handoff, "bob_report": report}, root.Span, []string{observed[3].Execution.Span})
 	return err
-}
-
-func optionalJSON(b []byte) []byte {
-	if len(b) == 0 {
-		return []byte("null")
-	}
-	return b
 }
 
 const delegatePrompt = "You are Alice, a coordinating documentation agent with no tools. Delegate the supplied task to Bob. State the question, needed evidence and unknowns. Do not answer or claim research has run. Use at most 180 words."
