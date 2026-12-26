@@ -118,6 +118,42 @@ func TestPublishAuthorityBeforeEveryOutcome(t *testing.T) {
 	}
 }
 
+func TestWriterLocksOnlyAnAuthorizedBinding(t *testing.T) {
+	f := database(t)
+	writer := f.writer(t)
+	bob := writer
+	bob.Owner.Instance = "bob"
+	f.grantWriter(t, bob)
+	otherRun := f.r
+	otherRun.Owner.Run = "other-run"
+	f.seed(t, otherRun)
+	other := ingest.Attribution{Owner: otherRun.Owner, SubmittedBy: writer.SubmittedBy}
+	f.grantWriter(t, other)
+	id := f.reference(ingest.SpanRecord, "first").Identity
+	holder, err := f.pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rollback(holder)
+	if _, _, err := f.c.lockWriter(t.Context(), holder, id, writer); err != nil {
+		t.Fatal(err)
+	}
+
+	// A shared grant must not serialize writes to different executions.
+	if _, err := f.pool.Exec(t.Context(), "SELECT 1 FROM "+f.c.table("writer_grants")+" FOR UPDATE NOWAIT"); err != nil {
+		t.Fatal("writer locked a grant row", err)
+	}
+	// A missing grant, wrong instance or wrong run must be denied even
+	// while the authorized transaction holds the execution lock.
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	for _, denied := range []ingest.Attribution{{Owner: writer.Owner, SubmittedBy: "ungranted"}, bob, other} {
+		if err := f.c.CheckWrite(ctx, id, denied); !errors.Is(err, ingest.ErrDenied) {
+			t.Fatalf("expected denial while binding held for %v, got %v", denied, err)
+		}
+	}
+}
+
 func TestPublishSerializesSameBinding(t *testing.T) {
 	for _, different := range []bool{false, true} {
 		t.Run(map[bool]string{false: "identical", true: "conflicting"}[different], func(t *testing.T) {
