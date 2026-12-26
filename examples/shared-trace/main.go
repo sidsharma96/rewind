@@ -186,23 +186,12 @@ func run(ctx context.Context) error {
 			return err
 		}
 	}
-	for i, p := range plans {
+	for _, p := range plans {
 		if _, err := host.Register(ctx, p.Execution, p.Owner); err != nil {
 			return fmt.Errorf("registration: %w; use role retry with the same plan", err)
 		}
 
-		var span, capture httpapi.Receipt
-		if i%2 == 0 && *role != "bob-search" {
-			capture, err = writer.SaveCapture(ctx, p.Execution, p.Capture)
-			if err == nil {
-				span, err = writer.SaveSpan(ctx, p.Execution, p.Span)
-			}
-		} else {
-			span, err = writer.SaveSpan(ctx, p.Execution, p.Span)
-			if err == nil {
-				capture, err = writer.SaveCapture(ctx, p.Execution, p.Capture)
-			}
-		}
+		span, capture, err := deliverRecords(ctx, writer, p)
 		if err != nil {
 			return fmt.Errorf("record delivery: %w; use role retry with the same plan", err)
 		}

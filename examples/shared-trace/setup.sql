@@ -3,7 +3,7 @@
 -- No principal gains creation, writing or reading merely from its name.
 BEGIN;
 INSERT INTO :"schema".projects(id) VALUES(convert_to('demo','UTF8'));
-SELECT id FROM :"schema".projects WHERE id=convert_to('demo','UTF8') FOR UPDATE;
+SELECT 1 FROM :"schema".projects WHERE id=convert_to('demo','UTF8') FOR UPDATE;
 INSERT INTO :"schema".runs(project,run_id,phase)
 VALUES(convert_to('demo','UTF8'),convert_to('demo-run','UTF8'),'running');
 INSERT INTO :"schema".host_creator_grants(project,run_id,instance_id,principal_id)

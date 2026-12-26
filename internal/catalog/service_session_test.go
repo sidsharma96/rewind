@@ -8,7 +8,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
-	"html"
 	"io"
 	"net/http"
 	"net/http/cookiejar"
@@ -17,7 +16,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -27,6 +25,38 @@ import (
 	"github.com/sidsharma96/rewind/internal/httpapi"
 	"github.com/sidsharma96/rewind/internal/ingest"
 )
+
+func requirePairedWrites(t *testing.T, next http.Handler) http.Handler {
+	// A completed execution's span and capture must reach the TLS receiver
+	// together. Registration still goes through normally before either write.
+	var deliveryMu sync.Mutex
+	pending := make(map[string]chan struct{})
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPut && (strings.HasSuffix(r.URL.Path, "/span") || strings.HasSuffix(r.URL.Path, "/capture")) {
+			key := r.URL.Path[:strings.LastIndex(r.URL.Path, "/")]
+			deliveryMu.Lock()
+			peer, found := pending[key]
+			if found {
+				delete(pending, key)
+				close(peer)
+			} else {
+				peer = make(chan struct{})
+				pending[key] = peer
+			}
+			deliveryMu.Unlock()
+			ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+			defer cancel()
+			select {
+			case <-peer:
+			case <-ctx.Done():
+				t.Error("span and capture did not overlap at the TLS receiver")
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
+}
 
 func TestNativeClaudeSessionInspectionAndRetry(t *testing.T) {
 	f := database(t)
@@ -82,35 +112,7 @@ func TestNativeClaudeSessionInspectionAndRetry(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// A completed execution's span and capture must reach the TLS receiver
-	// together. Registration still goes through normally before either write.
-	var deliveryMu sync.Mutex
-	pending := make(map[string]chan struct{})
-	server.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodPut && (strings.HasSuffix(r.URL.Path, "/span") || strings.HasSuffix(r.URL.Path, "/capture")) {
-			key := r.URL.Path[:strings.LastIndex(r.URL.Path, "/")]
-			deliveryMu.Lock()
-			peer, found := pending[key]
-			if found {
-				delete(pending, key)
-				close(peer)
-			} else {
-				peer = make(chan struct{})
-				pending[key] = peer
-			}
-			deliveryMu.Unlock()
-			ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
-			defer cancel()
-			select {
-			case <-peer:
-			case <-ctx.Done():
-				t.Error("span and capture did not overlap at the TLS receiver")
-				w.WriteHeader(http.StatusServiceUnavailable)
-				return
-			}
-		}
-		handler.ServeHTTP(w, r)
-	})
+	server.Config.Handler = requirePairedWrites(t, handler)
 	server.StartTLS()
 	t.Cleanup(server.Close)
 	dir := t.TempDir()
@@ -213,6 +215,9 @@ func TestNativeClaudeSessionInspectionAndRetry(t *testing.T) {
 		t.Fatal("fresh reader missed records")
 	}
 	for i, item := range first {
+		if item.TraceURL != first[0].TraceURL {
+			t.Fatal("session link changed between executions")
+		}
 		cap, err := fresh.Capture(t.Context(), item.Execution)
 		if err != nil {
 			t.Fatal(err)
@@ -252,14 +257,7 @@ func TestNativeClaudeSessionInspectionAndRetry(t *testing.T) {
 	}
 	b, _ := io.ReadAll(resp.Body)
 	resp.Body.Close()
-	fields := url.Values{"credential": {tokens["reader"]}}
-	for _, name := range []string{"csrf", "return"} {
-		m := regexp.MustCompile(`name="` + name + `" value="([^"]*)"`).FindSubmatch(b)
-		if len(m) != 2 {
-			t.Fatal("missing login field")
-		}
-		fields.Set(name, html.UnescapeString(string(m[1])))
-	}
+	fields := loginForm(t, b, tokens["reader"])
 	req, _ := http.NewRequest(http.MethodPost, origin+"/login", strings.NewReader(fields.Encode()))
 	req.Header.Set("Origin", origin)
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
@@ -292,7 +290,7 @@ func TestNativeClaudeSessionInspectionAndRetry(t *testing.T) {
 	decode(producer("session-retry"))
 	for i, item := range receiptLines {
 		old := first[i]
-		if item.Execution != old.Execution || !item.Span.Duplicate || !item.Capture.Duplicate || item.Capture.Accepted != old.Capture.Accepted || item.Capture.Digest != old.Capture.Digest {
+		if item.TraceURL != old.TraceURL || item.Execution != old.Execution || !item.Span.Duplicate || !item.Capture.Duplicate || item.Capture.Accepted != old.Capture.Accepted || item.Capture.Digest != old.Capture.Digest {
 			t.Fatal("retry replaced acceptance")
 		}
 	}

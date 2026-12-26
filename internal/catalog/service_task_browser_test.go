@@ -12,7 +12,6 @@ import (
 	"net/http/cookiejar"
 	"net/http/httptest"
 	"net/url"
-	"regexp"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -53,22 +52,29 @@ func inspectTaskBrowser(t *testing.T, server *httptest.Server, locator, token st
 	if resp.StatusCode != 200 {
 		t.Fatal("task sign-in unavailable")
 	}
-	field := func(name string) string {
+	signIn := func(form url.Values) *http.Response {
 		t.Helper()
-		match := regexp.MustCompile(`name="` + name + `" value="([^"]*)"`).FindSubmatch(b)
-		if len(match) != 2 {
-			t.Fatal("missing login field", name)
+		req, _ := http.NewRequest(http.MethodPost, server.URL+"/login", strings.NewReader(form.Encode()))
+		req.Header.Set("Origin", server.URL)
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		resp, err := browser.Do(req)
+		if err != nil {
+			t.Fatal(err)
 		}
-		return html.UnescapeString(string(match[1]))
+		return resp
 	}
-	form := url.Values{"csrf": {field("csrf")}, "return": {field("return")}, "credential": {token}}
-	req, _ := http.NewRequest(http.MethodPost, server.URL+"/login", strings.NewReader(form.Encode()))
-	req.Header.Set("Origin", server.URL)
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	resp, err := browser.Do(req)
-	if err != nil {
-		t.Fatal(err)
+	bad := loginForm(t, b, "invalid")
+	resp = signIn(bad)
+	retry, err := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if err != nil || resp.StatusCode != http.StatusUnauthorized {
+		t.Fatal("expected a sign-in retry", resp.StatusCode, err)
 	}
+	form := loginForm(t, retry, token)
+	if form.Get("return") == "" || form.Get("return") != bad.Get("return") {
+		t.Fatal("task destination lost on failed sign-in")
+	}
+	resp = signIn(form)
 	_ = resp.Body.Close()
 	if resp.StatusCode != 303 {
 		t.Fatal("task sign-in failed", resp.StatusCode)

@@ -545,3 +545,17 @@ func TestDiscardedApplicationReplyResolvesWithFreshPool(t *testing.T) {
 		t.Fatalf("fresh retry lost original attribution: %+v %v", got, err)
 	}
 }
+
+func TestProjectGateDeniesMissingRow(t *testing.T) {
+	f := database(t)
+	tx, err := f.pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rollback(tx)
+	for _, mode := range []string{"SHARE", "UPDATE"} {
+		if err := f.c.gate(t.Context(), tx, f.r.Execution.Tenant, mode); !errors.Is(err, ingest.ErrDenied) {
+			t.Fatalf("missing project under %s: %v", mode, err)
+		}
+	}
+}

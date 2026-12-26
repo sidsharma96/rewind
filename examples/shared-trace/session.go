@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/url"
 	"os"
 	"strings"
 
@@ -355,6 +354,10 @@ func sessionCommand(ctx context.Context, o taskOptions, streamFile, planFile str
 	if err != nil {
 		return err
 	}
+	traceURL, err := host.TraceViewURL(plans[0].Execution.Project, plans[0].Execution.Trace, "claude-stream-v1")
+	if err != nil {
+		return err
+	}
 	for _, p := range plans {
 		writer := alice
 		if p.Owner.Instance == httpapi.Opaque("bob") {
@@ -367,23 +370,12 @@ func sessionCommand(ctx context.Context, o taskOptions, streamFile, planFile str
 		if err != nil {
 			return fmt.Errorf("session record delivery: %w; use session-retry", err)
 		}
-		locator, err := writer.TraceViewURL(p.Execution.Project, p.Execution.Trace)
-		if err != nil {
-			return err
-		}
-		u, err := url.Parse(locator)
-		if err != nil {
-			return err
-		}
-		q := u.Query()
-		q.Set("format", "claude-stream-v1")
-		u.RawQuery = q.Encode()
 		if err := json.NewEncoder(os.Stdout).Encode(struct {
 			TraceURL  string            `json:"trace_url"`
 			Execution httpapi.Execution `json:"execution"`
 			Span      httpapi.Receipt   `json:"span_receipt"`
 			Capture   httpapi.Receipt   `json:"capture_receipt"`
-		}{u.String(), p.Execution, span, capture}); err != nil {
+		}{traceURL, p.Execution, span, capture}); err != nil {
 			return errors.New("session receipt output failed; use session-retry")
 		}
 	}

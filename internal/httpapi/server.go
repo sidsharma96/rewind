@@ -175,10 +175,13 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	e := ingest.Execution{Tenant: project, Trace: trace}
-	query, err := url.ParseQuery(r.URL.RawQuery)
-	if err != nil {
-		s.fail(w, r, ErrProtocol, write)
-		return
+	var query url.Values
+	if r.URL.RawQuery != "" {
+		query, err = url.ParseQuery(r.URL.RawQuery)
+		if err != nil {
+			s.fail(w, r, ErrProtocol, write)
+			return
+		}
 	}
 	if parts[4] == "traces" && len(parts) == 6 && r.Method == http.MethodGet {
 		if len(query) > 1 || len(query["cursor"]) > 1 || len(query) == 1 && query["cursor"] == nil || r.ContentLength != 0 || len(r.TransferEncoding) != 0 {
@@ -432,17 +435,22 @@ func (s *Server) respond(w http.ResponseWriter, r *http.Request, v any) {
 	_, _ = w.Write(b.Bytes()) // A failed response never undoes confirmed acceptance.
 }
 func (s *Server) failure(w http.ResponseWriter, r *http.Request, status int, code, outcome string) {
-	r.Close = true
-	w.Header().Set("Connection", "close")
 	if !strings.HasPrefix(r.URL.Path, "/api/") && r.TLS != nil && r.Host == s.host {
-		s.renderFailure(w, r, status, code)
+		s.renderFailure(w, r, status, code, "/")
 		return
 	}
+	r.Close = true
+	w.Header().Set("Connection", "close")
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(Failure{code, outcome})
 }
 func (s *Server) fail(w http.ResponseWriter, r *http.Request, err error, write bool) {
+	status, code, outcome := failureDetails(err, write)
+	s.failure(w, r, status, code, outcome)
+}
+
+func failureDetails(err error, write bool) (int, string, string) {
 	status, code, outcome := 503, "unavailable", "failed"
 	if write {
 		outcome = "unknown"
@@ -482,7 +490,7 @@ func (s *Server) fail(w http.ResponseWriter, r *http.Request, err error, write b
 	case errors.Is(err, ingest.ErrUncertain), errors.Is(err, ingest.ErrRegistrationUncertain), errors.Is(err, objectstore.ErrUncertain):
 		code = "outcome_unknown"
 	}
-	s.failure(w, r, status, code, outcome)
+	return status, code, outcome
 }
 
 // Seal refuses future operations and returns a completion channel for all

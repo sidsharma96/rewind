@@ -112,24 +112,25 @@ func (s *Server) view(w http.ResponseWriter, r *http.Request) {
 			}
 			s.render(w, r, viewData{Login: true, Title: "Sign in", CSRF: token, ReturnTo: destination})
 		case http.MethodPost:
-			if s.form(w, r) != nil || (len(r.PostForm) != 2 && len(r.PostForm) != 3) || len(r.PostForm["credential"]) != 1 || len(r.PostForm["return"]) > 1 {
-				s.fail(w, r, ErrProtocol, false)
-				return
-			}
+			formErr := s.form(w, r)
 			destination, err := loginDestination(r.PostForm.Get("return"))
-			if err != nil {
-				s.fail(w, r, err, false)
+			failLogin := func(err error) {
+				status, code, _ := failureDetails(err, false)
+				s.renderFailure(w, r, status, code, destination)
+			}
+			if formErr != nil || err != nil || (len(r.PostForm) != 2 && len(r.PostForm) != 3) || len(r.PostForm["credential"]) != 1 || len(r.PostForm["return"]) > 1 {
+				failLogin(ErrProtocol)
 				return
 			}
 			for key := range r.PostForm {
 				if key != "csrf" && key != "credential" && key != "return" {
-					s.fail(w, r, ErrProtocol, false)
+					failLogin(ErrProtocol)
 					return
 				}
 			}
 			id, expires, err := s.sessions.Login(r.Context(), r.PostForm.Get("credential"))
 			if err != nil {
-				s.fail(w, r, err, false)
+				failLogin(err)
 				return
 			}
 			if old := r.CookiesNamed(sessionCookie); len(old) == 1 {
@@ -161,11 +162,15 @@ func (s *Server) view(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, err := s.authenticate(r, false)
 	if err != nil {
-		target := r.URL.RequestURI()
-		if r.URL.Path == "/view/response" {
-			target = strings.Replace(target, "/view/response", "/view/capture", 1)
+		// Build a local return path from the request's already parsed parts.
+		dest := url.URL{Path: r.URL.Path, RawQuery: r.URL.RawQuery, ForceQuery: r.URL.ForceQuery}
+		if dest.Path == "/view/response" {
+			dest.Path = "/view/capture"
 		}
-		if _, invalid := loginDestination(target); invalid != nil {
+		target := dest.RequestURI()
+		if len(target) > maxLoginDestination || strings.Contains(target, "#") {
+			target = "/"
+		} else if _, invalid := checkedDestination(&dest); invalid != nil {
 			target = "/"
 		}
 		http.Redirect(w, r, "/login?return="+url.QueryEscape(target), http.StatusSeeOther)
@@ -226,7 +231,7 @@ func (s *Server) view(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if page.Next != "" {
-			data.Next = inspectionURL("/view", e, format) + "&cursor=" + url.QueryEscape(page.Next)
+			data.Next = data.Refresh + "&cursor=" + url.QueryEscape(page.Next)
 		}
 		for _, item := range page.Items {
 			itemExecution := e
@@ -421,7 +426,9 @@ func bytesPreview(data []byte, maxPreview int) preview {
 	}
 	return out
 }
-func (s *Server) renderFailure(w http.ResponseWriter, r *http.Request, status int, code string) {
+func (s *Server) renderFailure(w http.ResponseWriter, r *http.Request, status int, code, destination string) {
+	r.Close = true
+	w.Header().Set("Connection", "close")
 	messages := map[string]string{
 		"unauthenticated":    "The credential or session is invalid or expired. Sign in again.",
 		"denied":             "This principal has no current permission for the requested operation.",
@@ -438,7 +445,6 @@ func (s *Server) renderFailure(w http.ResponseWriter, r *http.Request, status in
 		message = "The service could not complete this operation. No successful read is returned."
 	}
 	csrf, _ := s.challenge(w, r)
-	destination, _ := loginDestination(r.PostForm.Get("return"))
 	data := viewData{Title: http.StatusText(status), Error: message, Login: r.URL.Path == "/login", CSRF: csrf, ReturnTo: destination}
 	b := boundedBuffer{max: s.limits.MaxResponseBytes}
 	if pageTemplate.Execute(&b, data) != nil {
