@@ -76,16 +76,9 @@ type DiagnosisRead struct {
 // ReduceCapture keeps only bounded display text and a request digest. interpret
 // selects the reader-side command observation v1 and Claude CLI exchange v1 views.
 func ReduceCapture(c Capture, interpret bool) DiagnosisCapture {
-	out := DiagnosisCapture{Outcome: CaptureSaved, Request: reduceBody(c.Request), Response: reduceBody(c.Response)}
-	h := sha256.New()
-	if c.Request.State != nil && c.Request.Data != nil {
-		h.Write([]byte(*c.Request.State))
-		h.Write([]byte{0})
-		if raw, err := base64.StdEncoding.Strict().DecodeString(*c.Request.Data); err == nil {
-			h.Write(raw)
-		}
-	}
-	copy(out.Digest[:], h.Sum(nil))
+	out := DiagnosisCapture{Outcome: CaptureSaved}
+	out.Request = reduceBody(c.Request, &out.Digest)
+	out.Response = reduceBody(c.Response, nil)
 	if interpret {
 		var response commandResponse
 		if commandBody(c.Response, &response) == nil && response.Version == 1 {
@@ -164,15 +157,33 @@ func FailureLabel(err error) string {
 	return "transport"
 }
 
-func reduceBody(b Body) diagnosisBody {
+// For a request, hash the entire decoded body before clipping its preview.
+// Failed decodes can return partial bytes, which must never enter the digest.
+func reduceBody(b Body, digest *[sha256.Size]byte) diagnosisBody {
 	if b.State == nil || b.Data == nil {
+		if digest != nil {
+			*digest = sha256.Sum256(nil)
+		}
 		return diagnosisBody{State: "invalid"}
 	}
 	out := diagnosisBody{State: string(*b.State)}
-	if *b.State == record.BodyMissing || *b.State == record.BodyRedacted {
+	unavailable := *b.State == record.BodyMissing || *b.State == record.BodyRedacted
+	if unavailable && digest == nil {
 		return out
 	}
 	raw, err := base64.StdEncoding.Strict().DecodeString(*b.Data)
+	if digest != nil {
+		h := sha256.New()
+		h.Write([]byte(out.State))
+		h.Write([]byte{0})
+		if err == nil {
+			h.Write(raw)
+		}
+		h.Sum(digest[:0])
+	}
+	if unavailable {
+		return out
+	}
 	if err != nil {
 		out.State = "invalid"
 		return out
