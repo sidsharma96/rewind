@@ -204,13 +204,10 @@ func tokenCommand(args []string, out io.Writer) error {
 	if flags.Parse(args) != nil || flags.NArg() != 0 || *path == "" {
 		return errArguments
 	}
-	token, digest, err := access.NewToken()
-	if err != nil {
+	token, digest := access.NewToken()
+	if err := writePrivate(*path, []byte(token+"\n")); err != nil {
 		return err
 	}
-	if err = writePrivate(*path, []byte(token+"\n")); err != nil {
-		return err
-	}
-	_, err = fmt.Fprintln(out, "Credential SHA-256:", hex.EncodeToString(digest[:]))
+	_, err := fmt.Fprintln(out, "Credential SHA-256:", hex.EncodeToString(digest[:]))
 	return err
 }

@@ -75,15 +75,7 @@ func TestBinaryKeysPersistAsRawBytes(t *testing.T) {
 	// Seed a receipt through trusted setup.
 	f.r = r
 	original := f.seedRecord(t, ingest.SpanRecord, false, false)
-	freshPool, err := pgxpool.NewWithConfig(t.Context(), f.pool.Config())
-	if err != nil {
-		t.Fatal("open fresh pool failed")
-	}
-	defer freshPool.Close()
-	fresh, err := New(freshPool, f.c.schema, Limits{1, time.Second})
-	if err != nil {
-		t.Fatal(err)
-	}
+	fresh := freshCatalogWithLimits(t, f, Limits{1, time.Second})
 	r.Execution.Trace, _ = traceid.ParseTrace(strings.ToUpper(r.Execution.Trace.String()))
 	r.Execution.Span, _ = traceid.ParseSpan(strings.ToUpper(r.Execution.Span.String()))
 	if got, dup, err := fresh.RegisterOwnership(t.Context(), r); err != nil || !dup || got != r {

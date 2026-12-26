@@ -51,10 +51,7 @@ func (s *Sessions) Login(ctx context.Context, token string) (string, time.Time, 
 	if now.IsZero() || !now.Before(expires) {
 		return "", time.Time{}, ErrUnauthenticated
 	}
-	session, _, err := NewToken()
-	if err != nil {
-		return "", time.Time{}, err
-	}
+	session, _ := NewToken()
 	// Distinct syntax prevents a session token from ever being accepted as a
 	// configured full-authority Bearer credential, even on random-byte collision.
 	session = "s1." + session

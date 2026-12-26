@@ -15,9 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sidsharma96/rewind/internal/access"
 	"github.com/sidsharma96/rewind/internal/httpapi"
-	"github.com/sidsharma96/rewind/internal/ingest"
 	"github.com/sidsharma96/rewind/internal/record"
 )
 
@@ -25,47 +23,14 @@ import (
 // then states coverage, gaps, failures and identical requests explicitly.
 func TestNativeDiagnoseCommandShowsCoverageAndGaps(t *testing.T) {
 	f := database(t)
-	f.seed(t, f.r)
-	f.policy(t, "DELETE FROM "+f.c.table("creator_grants"))
-	for _, instance := range []string{"alice", "bob"} {
-		f.policy(t, "INSERT INTO "+f.c.table("host_creator_grants")+" VALUES($1,$2,$3,$4)", []byte(f.r.Execution.Tenant), []byte(f.r.Owner.Run), []byte(instance), []byte("host"))
-		f.policy(t, "INSERT INTO "+f.c.table("writer_grants")+" VALUES($1,$2,$3,$4)", []byte(f.r.Execution.Tenant), []byte(f.r.Owner.Run), []byte(instance), []byte(instance))
-	}
-	f.policy(t, "INSERT INTO "+f.c.table("reader_grants")+" VALUES($1,$2)", []byte(f.r.Execution.Tenant), []byte("reader"))
+	f.seedSharedTraceGrants(t)
 	dir := t.TempDir()
-	tokens := map[string]string{}
-	var entries []access.Credential
-	for _, principal := range []string{"host", "alice", "bob", "reader"} {
-		token, digest, err := access.NewToken()
-		if err != nil {
-			t.Fatal(err)
-		}
-		tokens[principal] = token
-		entries = append(entries, access.Credential{Digest: digest, Principal: principal, ExpiresAt: time.Now().Add(time.Hour)})
-		if err := os.WriteFile(filepath.Join(dir, principal), []byte(token), 0600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	credentials, err := access.NewCredentials(4, entries, time.Now)
-	if err != nil {
-		t.Fatal(err)
-	}
-	sessions, err := access.NewSessions(credentials, 8, time.Minute)
-	if err != nil {
-		t.Fatal(err)
-	}
-	auth, err := access.NewAuthorizer(f.c)
-	if err != nil {
-		t.Fatal(err)
-	}
-	registrar, err := ingest.NewRegistrar(auth, f.c, 4)
-	if err != nil {
-		t.Fatal(err)
-	}
+	auth := newServiceAccess(t, f.c, time.Minute)
+	auth.writeTokens(t, dir)
 	objects := httptest.NewServer(&publicationObjects{data: make(map[string][]byte)})
 	t.Cleanup(objects.Close)
-	spans := nativeSpans(t, f.c, objects, auth, 32768)
-	server, origin := newCommandServer(t, spans, credentials, sessions, registrar)
+	spans := nativeSpans(t, f.c, objects, auth.authorizer, 32768)
+	server, origin := newCommandServer(t, spans, auth)
 	server.StartTLS()
 	t.Cleanup(server.Close)
 	ca := filepath.Join(dir, "ca.pem")
@@ -75,7 +40,7 @@ func TestNativeDiagnoseCommandShowsCoverageAndGaps(t *testing.T) {
 	client := func(principal string) *httpapi.Client {
 		hc := *server.Client()
 		hc.Timeout = 5 * time.Second
-		c, err := httpapi.NewClient(origin, tokens[principal], &hc, 1<<20, 1<<20)
+		c, err := httpapi.NewClient(origin, auth.tokens[principal], &hc, 1<<20, 1<<20)
 		if err != nil {
 			t.Fatal(err)
 		}

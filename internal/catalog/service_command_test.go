@@ -19,14 +19,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sidsharma96/rewind/internal/access"
 	"github.com/sidsharma96/rewind/internal/httpapi"
 	"github.com/sidsharma96/rewind/internal/ingest"
 	"github.com/sidsharma96/rewind/internal/record"
 )
 
 // The caller installs any delivery faults before starting TLS.
-func newCommandServer(t *testing.T, spans *ingest.Spans, credentials *access.Credentials, sessions *access.Sessions, registrar *ingest.Registrar) (*httptest.Server, string) {
+func newCommandServer(t *testing.T, spans *ingest.Spans, auth serviceAccess) (*httptest.Server, string) {
 	t.Helper()
 	envelope, err := record.NewEnvelopeCodec(record.EnvelopeLimits{MaxStoredBytes: 4096, MaxExpandedBytes: 4096}, record.DefaultCompressionPolicy())
 	if err != nil {
@@ -47,7 +46,7 @@ func newCommandServer(t *testing.T, spans *ingest.Spans, credentials *access.Cre
 	}
 	server := httptest.NewUnstartedServer(nil)
 	origin := "https://" + server.Listener.Addr().String()
-	handler, err := httpapi.New(origin, httpapi.Limits{MaxActive: 4, MaxLoginActive: 1, MaxRequestBytes: 1 << 20, MaxResponseBytes: 1 << 20, Timeout: 5 * time.Second}, credentials, sessions, registrar, spans, captures, reader, nativeMetadataCodec(t))
+	handler, err := httpapi.New(origin, httpapi.Limits{MaxActive: 4, MaxLoginActive: 1, MaxRequestBytes: 1 << 20, MaxResponseBytes: 1 << 20, Timeout: 5 * time.Second}, auth.credentials, auth.sessions, auth.registrar, spans, captures, reader, nativeMetadataCodec(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -74,71 +73,43 @@ func copyTestBinary(t *testing.T, from, to string, maxBytes int64) {
 	}
 }
 
+func dropConfirmedCaptureReply(t *testing.T, w http.ResponseWriter, r *http.Request, handler http.Handler, dropped *atomic.Bool) {
+	t.Helper()
+	reply := httptest.NewRecorder()
+	handler.ServeHTTP(reply, r)
+	if reply.Code != http.StatusOK {
+		t.Error("capture reply fault did not reach confirmed publication")
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(reply.Code)
+		_, _ = w.Write(reply.Body.Bytes())
+		return
+	}
+	dropped.Store(true)
+	connection, _, err := w.(http.Hijacker).Hijack()
+	if err != nil {
+		t.Error(err)
+		return
+	}
+	_ = connection.Close()
+}
+
 func TestNativeConcordanceCommandCapture(t *testing.T) {
 	f := database(t)
-	f.seed(t, f.r)
-	f.policy(t, "DELETE FROM "+f.c.table("creator_grants"))
-	for _, instance := range []string{"alice", "bob"} {
-		f.policy(t, "INSERT INTO "+f.c.table("host_creator_grants")+" VALUES($1,$2,$3,$4)", []byte(f.r.Execution.Tenant), []byte(f.r.Owner.Run), []byte(instance), []byte("host"))
-		f.policy(t, "INSERT INTO "+f.c.table("writer_grants")+" VALUES($1,$2,$3,$4)", []byte(f.r.Execution.Tenant), []byte(f.r.Owner.Run), []byte(instance), []byte(instance))
-	}
-	f.policy(t, "INSERT INTO "+f.c.table("reader_grants")+" VALUES($1,$2)", []byte(f.r.Execution.Tenant), []byte("reader"))
+	f.seedSharedTraceGrants(t)
 	dir := t.TempDir()
-	tokens := map[string]string{}
-	var entries []access.Credential
-	for _, principal := range []string{"host", "alice", "bob", "reader"} {
-		token, digest, err := access.NewToken()
-		if err != nil {
-			t.Fatal(err)
-		}
-		tokens[principal] = token
-		entries = append(entries, access.Credential{Digest: digest, Principal: principal, ExpiresAt: time.Now().Add(time.Hour)})
-		if err := os.WriteFile(filepath.Join(dir, principal), []byte(token), 0600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	credentials, err := access.NewCredentials(4, entries, time.Now)
-	if err != nil {
-		t.Fatal(err)
-	}
-	sessions, err := access.NewSessions(credentials, 8, time.Minute)
-	if err != nil {
-		t.Fatal(err)
-	}
-	auth, err := access.NewAuthorizer(f.c)
-	if err != nil {
-		t.Fatal(err)
-	}
-	registrar, err := ingest.NewRegistrar(auth, f.c, 4)
-	if err != nil {
-		t.Fatal(err)
-	}
+	auth := newServiceAccess(t, f.c, time.Minute)
+	auth.writeTokens(t, dir)
 	peer := &recoveryObjects{peer: &publicationObjects{data: make(map[string][]byte)}}
 	objects := httptest.NewServer(peer)
 	t.Cleanup(objects.Close)
-	spans := nativeSpans(t, f.c, objects, auth, 32768)
-	server, origin := newCommandServer(t, spans, credentials, sessions, registrar)
+	spans := nativeSpans(t, f.c, objects, auth.authorizer, 32768)
+	server, origin := newCommandServer(t, spans, auth)
 	handler := server.Config.Handler
 	var drop atomic.Bool
 	var dropped atomic.Bool
 	server.Config.Handler = requirePairedWrites(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPut && strings.HasSuffix(r.URL.Path, "/capture") && drop.CompareAndSwap(true, false) {
-			reply := httptest.NewRecorder()
-			handler.ServeHTTP(reply, r)
-			if reply.Code != http.StatusOK {
-				t.Error("capture reply fault did not reach confirmed publication")
-				w.Header().Set("Content-Type", "application/json")
-				w.WriteHeader(reply.Code)
-				_, _ = w.Write(reply.Body.Bytes())
-				return
-			}
-			dropped.Store(true)
-			connection, _, err := w.(http.Hijacker).Hijack()
-			if err != nil {
-				t.Error(err)
-				return
-			}
-			_ = connection.Close()
+			dropConfirmedCaptureReply(t, w, r, handler, &dropped)
 			return
 		}
 		handler.ServeHTTP(w, r)
@@ -277,7 +248,7 @@ func TestNativeConcordanceCommandCapture(t *testing.T) {
 	f.policy(t, "DELETE FROM "+f.c.table("reader_grants"))
 	transport := server.Client()
 	transport.Timeout = 10 * time.Second
-	client, err := httpapi.NewClient(origin, tokens["reader"], transport, 1<<20, 1<<20)
+	client, err := httpapi.NewClient(origin, auth.tokens["reader"], transport, 1<<20, 1<<20)
 	if err != nil {
 		t.Fatal(err)
 	}

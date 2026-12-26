@@ -34,12 +34,17 @@ func (f fixture) reference(kind ingest.Kind, body string) ingest.Reference {
 }
 func freshCatalog(t *testing.T, f fixture) *Catalog {
 	t.Helper()
+	return freshCatalogWithLimits(t, f, Limits{4, 10 * time.Second})
+}
+
+func freshCatalogWithLimits(t *testing.T, f fixture, limits Limits) *Catalog {
+	t.Helper()
 	pool, err := pgxpool.NewWithConfig(t.Context(), f.pool.Config())
 	if err != nil {
-		t.Fatal("open fresh publication pool")
+		t.Fatal("open fresh catalog pool")
 	}
 	t.Cleanup(pool.Close)
-	c, err := New(pool, f.c.schema, Limits{4, 10 * time.Second})
+	c, err := New(pool, f.c.schema, limits)
 	if err != nil {
 		t.Fatal(err)
 	}

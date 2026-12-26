@@ -21,7 +21,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sidsharma96/rewind/internal/access"
 	"github.com/sidsharma96/rewind/internal/httpapi"
 	"github.com/sidsharma96/rewind/internal/ingest"
 )
@@ -71,43 +70,12 @@ func requirePairedWrites(t *testing.T, next http.Handler) http.Handler {
 
 func TestNativeClaudeSessionInspectionAndRetry(t *testing.T) {
 	f := database(t)
-	f.seed(t, f.r)
-	f.policy(t, "DELETE FROM "+f.c.table("creator_grants"))
-	for _, instance := range []string{"alice", "bob"} {
-		f.policy(t, "INSERT INTO "+f.c.table("host_creator_grants")+" VALUES($1,$2,$3,$4)", []byte(f.r.Execution.Tenant), []byte(f.r.Owner.Run), []byte(instance), []byte("host"))
-		f.policy(t, "INSERT INTO "+f.c.table("writer_grants")+" VALUES($1,$2,$3,$4)", []byte(f.r.Execution.Tenant), []byte(f.r.Owner.Run), []byte(instance), []byte(instance))
-	}
-	f.policy(t, "INSERT INTO "+f.c.table("reader_grants")+" VALUES($1,$2)", []byte(f.r.Execution.Tenant), []byte("reader"))
-	tokens := map[string]string{}
-	var entries []access.Credential
-	for _, principal := range []string{"host", "alice", "bob", "reader"} {
-		token, digest, err := access.NewToken()
-		if err != nil {
-			t.Fatal(err)
-		}
-		tokens[principal] = token
-		entries = append(entries, access.Credential{Digest: digest, Principal: principal, ExpiresAt: time.Now().Add(time.Hour)})
-	}
-	credentials, err := access.NewCredentials(4, entries, time.Now)
-	if err != nil {
-		t.Fatal(err)
-	}
-	sessions, err := access.NewSessions(credentials, 8, 10*time.Minute)
-	if err != nil {
-		t.Fatal(err)
-	}
-	auth, err := access.NewAuthorizer(f.c)
-	if err != nil {
-		t.Fatal(err)
-	}
-	registrar, err := ingest.NewRegistrar(auth, f.c, 4)
-	if err != nil {
-		t.Fatal(err)
-	}
+	f.seedSharedTraceGrants(t)
+	auth := newServiceAccess(t, f.c, 10*time.Minute)
 	peer := &recoveryObjects{peer: &publicationObjects{data: make(map[string][]byte)}}
 	objects := httptest.NewServer(peer)
 	t.Cleanup(objects.Close)
-	spans := nativeSpans(t, f.c, objects, auth, 32768)
+	spans := nativeSpans(t, f.c, objects, auth.authorizer, 32768)
 	captures := nativeCaptures(t, spans, 32768)
 	reader, err := ingest.NewTraceReader(spans, ingest.TraceLimits{MaxCandidates: 2, MaxStoredBytes: 64 << 10, OperationTimeout: 5 * time.Second})
 	if err != nil {
@@ -116,7 +84,7 @@ func TestNativeClaudeSessionInspectionAndRetry(t *testing.T) {
 	server := httptest.NewUnstartedServer(nil)
 	origin := "https://" + server.Listener.Addr().String()
 	handler, err := httpapi.New(origin, httpapi.Limits{MaxActive: 4, MaxLoginActive: 1, MaxRequestBytes: 128 << 10, MaxResponseBytes: 64 << 10, Timeout: 5 * time.Second},
-		credentials, sessions, registrar, spans, captures, reader, nativeMetadataCodec(t))
+		auth.credentials, auth.sessions, auth.registrar, spans, captures, reader, nativeMetadataCodec(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -129,11 +97,7 @@ func TestNativeClaudeSessionInspectionAndRetry(t *testing.T) {
 	if err := os.WriteFile(ca, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw}), 0600); err != nil {
 		t.Fatal(err)
 	}
-	for who, token := range tokens {
-		if err := os.WriteFile(filepath.Join(dir, who), []byte(token), 0600); err != nil {
-			t.Fatal(err)
-		}
-	}
+	auth.writeTokens(t, dir)
 	sample := filepath.Join(dir, "shared-trace")
 	buildTestBinary(t, sample, "../../examples/shared-trace")
 	stream, prompt, plan := filepath.Join(dir, "stream"), filepath.Join(dir, "prompt"), filepath.Join(dir, "saved.plan")
@@ -192,7 +156,7 @@ func TestNativeClaudeSessionInspectionAndRetry(t *testing.T) {
 	}
 	readerHTTP := *server.Client()
 	readerHTTP.Timeout = 5 * time.Second
-	fresh, err := httpapi.NewClient(origin, tokens["reader"], &readerHTTP, 128<<10, 128<<10)
+	fresh, err := httpapi.NewClient(origin, auth.tokens["reader"], &readerHTTP, 128<<10, 128<<10)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -258,7 +222,7 @@ func TestNativeClaudeSessionInspectionAndRetry(t *testing.T) {
 	}
 	b, _ := io.ReadAll(resp.Body)
 	resp.Body.Close()
-	fields := loginForm(t, b, tokens["reader"])
+	fields := loginForm(t, b, auth.tokens["reader"])
 	req, _ := http.NewRequest(http.MethodPost, origin+"/login", strings.NewReader(fields.Encode()))
 	req.Header.Set("Origin", origin)
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")

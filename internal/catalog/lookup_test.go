@@ -63,21 +63,13 @@ func TestLookupOriginalReceiptAndFreshPool(t *testing.T) {
 	// Current policy and run write authority do not rewrite receipts or reader grants.
 	f.policy(t, "UPDATE "+f.c.table("projects")+" SET payload_retention_us=1,marker_window_us=1")
 	f.policy(t, "UPDATE "+f.c.table("runs")+" SET phase='revoked'")
-	fresh, err := pgxpool.NewWithConfig(t.Context(), f.pool.Config())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer fresh.Close()
-	c, err := New(fresh, f.c.schema, Limits{4, time.Second * 5})
-	if err != nil {
-		t.Fatal(err)
-	}
+	c := freshCatalogWithLimits(t, f, Limits{4, time.Second * 5})
 	requireLookup(t, c, original.Reference.Identity, original, nil)
 	missing := original.Reference.Identity
 	missing.Span = traceid.Span{101}
 	requireLookup(t, c, missing, ingest.Receipt{}, ingest.ErrNotFound)
 	// Registration/ownership alone does not authorize reading, including absence.
-	if _, err = c.Lookup(t.Context(), missing, f.r.RegisteredBy); !errors.Is(err, ingest.ErrDenied) {
+	if _, err := c.Lookup(t.Context(), missing, f.r.RegisteredBy); !errors.Is(err, ingest.ErrDenied) {
 		t.Fatal("owner/creator gained reader access")
 	}
 }
@@ -247,21 +239,13 @@ func TestConcurrentExpiryReadersSaveAndFreshPoolRefuses(t *testing.T) {
 			t.Fatal("concurrent reader did not confirm expiry")
 		}
 	}
-	fresh, err := pgxpool.NewWithConfig(t.Context(), f.pool.Config())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer fresh.Close()
-	c, err := New(fresh, f.c.schema, Limits{2, 5 * time.Second})
-	if err != nil {
-		t.Fatal(err)
-	}
+	c := freshCatalogWithLimits(t, f, Limits{2, 5 * time.Second})
 	requireLookup(t, c, original.Reference.Identity, ingest.Receipt{}, ingest.ErrExpired)
 	requireLookup(t, c, peer.Reference.Identity, peer, nil)
 	// Inspect originals under a trusted test query after operations have completed.
 	var at, expires, until time.Time
 	var saved bool
-	err = f.pool.QueryRow(t.Context(), "SELECT accepted_at,expires_at,marker_until,expired FROM "+f.c.table("records")+" WHERE kind='span'").Scan(&at, &expires, &until, &saved)
+	err := f.pool.QueryRow(t.Context(), "SELECT accepted_at,expires_at,marker_until,expired FROM "+f.c.table("records")+" WHERE kind='span'").Scan(&at, &expires, &until, &saved)
 	if err != nil || !saved || !at.Equal(original.AcceptedAt) || !expires.Equal(original.ExpiresAt) || !until.Equal(expires.Add(24*time.Hour)) {
 		t.Fatal("expiry changed original dates or failed to save")
 	}

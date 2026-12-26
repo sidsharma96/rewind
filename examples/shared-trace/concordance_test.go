@@ -120,11 +120,15 @@ func TestSearchCaptureStates(t *testing.T) {
 	t.Parallel()
 	binary := searchFixture(t)
 	for _, query := range []string{"success", "failure", "empty", "overflow", "drain-failure"} {
-		plans, err := prepareSearch(t.Context(), searchInput{binary, "fixture", "1.36", query}, "demo", "run", "01000000000000000000000000000000", "0200000000000000")
+		plans, err := prepareSearch(t.Context(), searchInput{binary, "fixture", "1.36", query}, nil, "demo", "run", "01000000000000000000000000000000", "0200000000000000")
 		if err != nil || len(plans) != 1 {
 			t.Fatalf("prepare command observation: %v", err)
 		}
 		p := plans[0]
+		wantRequest := `{"version":1,"tool":"concordance search","args":["search","--edition","1.36","--limit","5","--timeout","10s","--max-output-bytes","65536","--","fixture","` + query + `"]}`
+		if *p.Capture.Request.Data != base64.StdEncoding.EncodeToString([]byte(wantRequest)) {
+			t.Fatalf("standalone search request bytes changed for %q", query)
+		}
 		want := record.BodyPresent
 		if query == "overflow" || query == "drain-failure" {
 			want = record.BodyTruncated
@@ -142,13 +146,13 @@ func TestSearchCaptureStates(t *testing.T) {
 	if err := os.WriteFile(invalid, []byte("invalid executable format"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	plans, err := prepareSearch(t.Context(), searchInput{invalid, "fixture", "1.36", "success"}, "demo", "run", "01000000000000000000000000000000", "0200000000000000")
+	plans, err := prepareSearch(t.Context(), searchInput{invalid, "fixture", "1.36", "success"}, nil, "demo", "run", "01000000000000000000000000000000", "0200000000000000")
 	if err != nil || *plans[0].Capture.Response.State != record.BodyMissing || *plans[0].Capture.Response.Data != "" {
 		t.Fatal("start failure fabricated a tool response")
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	plans, err = prepareSearch(ctx, searchInput{binary, "fixture", "1.36", "success"}, "demo", "run", "01000000000000000000000000000000", "0200000000000000")
+	plans, err = prepareSearch(ctx, searchInput{binary, "fixture", "1.36", "success"}, nil, "demo", "run", "01000000000000000000000000000000", "0200000000000000")
 	if err != nil || *plans[0].Capture.Response.State != record.BodyMissing {
 		t.Fatal("cancellation before launch fabricated a response")
 	}

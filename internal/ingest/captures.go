@@ -126,12 +126,9 @@ func (s *Captures) resolve(ctx context.Context, original Receipt, writer Attribu
 	}
 	equal := ref == proposed
 	if !equal {
-		stored, err := s.store.objects.ReadExact(ctx, ObjectID{Tenant: ref.Identity.Tenant, Digest: ref.Digest}, ref.Size)
+		stored, err := s.store.readObject(ctx, ref)
 		if err != nil {
 			return Receipt{}, fmt.Errorf("read capture for retry comparison: %w", err)
-		}
-		if len(stored) != ref.Size || sha256.Sum256(stored) != ref.Digest {
-			return Receipt{}, ErrIntegrity
 		}
 		accepted, err := s.codec.Decode(stored)
 		if err != nil {

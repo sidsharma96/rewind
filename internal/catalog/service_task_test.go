@@ -20,7 +20,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sidsharma96/rewind/internal/access"
 	"github.com/sidsharma96/rewind/internal/httpapi"
 	"github.com/sidsharma96/rewind/internal/ingest"
 	"github.com/sidsharma96/rewind/internal/record"
@@ -34,43 +33,10 @@ func TestNativeAgentTaskSuccessfulInspection(t *testing.T) {
 }
 func testNativeAgentTaskInspection(t *testing.T, fixtureMode string) {
 	f := database(t)
-	f.seed(t, f.r)
-	f.policy(t, "DELETE FROM "+f.c.table("creator_grants"))
-	for _, instance := range []string{"alice", "bob"} {
-		f.policy(t, "INSERT INTO "+f.c.table("host_creator_grants")+" VALUES($1,$2,$3,$4)", []byte(f.r.Execution.Tenant), []byte(f.r.Owner.Run), []byte(instance), []byte("host"))
-		f.policy(t, "INSERT INTO "+f.c.table("writer_grants")+" VALUES($1,$2,$3,$4)", []byte(f.r.Execution.Tenant), []byte(f.r.Owner.Run), []byte(instance), []byte(instance))
-	}
-	f.policy(t, "INSERT INTO "+f.c.table("reader_grants")+" VALUES($1,$2)", []byte(f.r.Execution.Tenant), []byte("reader"))
+	f.seedSharedTraceGrants(t)
 	dir := t.TempDir()
-	tokens := map[string]string{}
-	var entries []access.Credential
-	for _, principal := range []string{"host", "alice", "bob", "reader"} {
-		token, digest, err := access.NewToken()
-		if err != nil {
-			t.Fatal(err)
-		}
-		tokens[principal] = token
-		entries = append(entries, access.Credential{Digest: digest, Principal: principal, ExpiresAt: time.Now().Add(time.Hour)})
-		if err := os.WriteFile(filepath.Join(dir, principal), []byte(token), 0600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	credentials, err := access.NewCredentials(4, entries, time.Now)
-	if err != nil {
-		t.Fatal(err)
-	}
-	sessions, err := access.NewSessions(credentials, 8, time.Minute)
-	if err != nil {
-		t.Fatal(err)
-	}
-	auth, err := access.NewAuthorizer(f.c)
-	if err != nil {
-		t.Fatal(err)
-	}
-	registrar, err := ingest.NewRegistrar(auth, f.c, 4)
-	if err != nil {
-		t.Fatal(err)
-	}
+	auth := newServiceAccess(t, f.c, time.Minute)
+	auth.writeTokens(t, dir)
 	peer := &recoveryObjects{peer: &publicationObjects{data: make(map[string][]byte), maxBytes: 512 << 10}}
 	objects := httptest.NewServer(peer)
 	t.Cleanup(objects.Close)
@@ -83,7 +49,7 @@ func testNativeAgentTaskInspection(t *testing.T, fixtureMode string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	spans, err := ingest.NewSpans(auth, obj, f.c, ingest.Limits{MaxRecordBytes: 512 << 10, MaxActive: 4}, spanCodec)
+	spans, err := ingest.NewSpans(auth.authorizer, obj, f.c, ingest.Limits{MaxRecordBytes: 512 << 10, MaxActive: 4}, spanCodec)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -101,7 +67,7 @@ func testNativeAgentTaskInspection(t *testing.T, fixtureMode string) {
 	}
 	server := httptest.NewUnstartedServer(nil)
 	origin := "https://" + server.Listener.Addr().String()
-	handler, err := httpapi.New(origin, httpapi.Limits{MaxActive: 4, MaxLoginActive: 1, MaxRequestBytes: 1 << 20, MaxResponseBytes: 1 << 20, Timeout: 5 * time.Second}, credentials, sessions, registrar, spans, captures, reader, nativeMetadataCodec(t))
+	handler, err := httpapi.New(origin, httpapi.Limits{MaxActive: 4, MaxLoginActive: 1, MaxRequestBytes: 1 << 20, MaxResponseBytes: 1 << 20, Timeout: 5 * time.Second}, auth.credentials, auth.sessions, auth.registrar, spans, captures, reader, nativeMetadataCodec(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -110,22 +76,7 @@ func testNativeAgentTaskInspection(t *testing.T, fixtureMode string) {
 	var dropped atomic.Bool
 	server.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPut && strings.HasSuffix(r.URL.Path, "/capture") && captureWrites.Add(1) == 5 && drop.CompareAndSwap(true, false) {
-			reply := httptest.NewRecorder()
-			handler.ServeHTTP(reply, r)
-			if reply.Code != http.StatusOK {
-				t.Error("capture reply fault did not reach confirmed publication")
-				w.Header().Set("Content-Type", "application/json")
-				w.WriteHeader(reply.Code)
-				_, _ = w.Write(reply.Body.Bytes())
-				return
-			}
-			dropped.Store(true)
-			connection, _, err := w.(http.Hijacker).Hijack()
-			if err != nil {
-				t.Error(err)
-				return
-			}
-			_ = connection.Close()
+			dropConfirmedCaptureReply(t, w, r, handler, &dropped)
 			return
 		}
 		handler.ServeHTTP(w, r)
@@ -250,7 +201,7 @@ func testNativeAgentTaskInspection(t *testing.T, fixtureMode string) {
 			t.Fatal("playback changed task observation")
 		}
 	}
-	inspectTaskBrowser(t, server, first.TraceURL, tokens["reader"], observedCaptures, func() {
+	inspectTaskBrowser(t, server, first.TraceURL, auth.tokens["reader"], observedCaptures, func() {
 		f.policy(t, "DELETE FROM "+f.c.table("reader_grants"))
 	}, func() {
 		f.policy(t, "INSERT INTO "+f.c.table("reader_grants")+" VALUES($1,$2)", []byte(f.r.Execution.Tenant), []byte("reader"))

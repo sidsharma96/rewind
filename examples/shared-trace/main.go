@@ -176,7 +176,7 @@ func run(ctx context.Context) error {
 		}
 		var err error
 		if *role == "bob-search" {
-			plans, err = prepareSearch(ctx, searchInput{Binary: *searchBinary, Target: *searchTarget, Edition: *searchEdition, Query: *searchQuery}, *project, *run, *traceText, *parentText)
+			plans, err = prepareSearch(ctx, searchInput{Binary: *searchBinary, Target: *searchTarget, Edition: *searchEdition, Query: *searchQuery}, nil, *project, *run, *traceText, *parentText)
 		} else {
 			plans, err = prepare(ctx, *role, *project, *run, *traceText, *parentText, *toolAddress)
 		}

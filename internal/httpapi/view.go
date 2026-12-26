@@ -56,10 +56,7 @@ func (s *Server) challenge(w http.ResponseWriter, r *http.Request) (string, erro
 			}
 		}
 	}
-	token, _, err := access.NewToken()
-	if err != nil {
-		return "", err
-	}
+	token, _ := access.NewToken()
 	http.SetCookie(w, cookie(challengeCookie, token, time.Now().Add(time.Hour)))
 	return token, nil
 }
