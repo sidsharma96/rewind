@@ -3,7 +3,6 @@ package httpapi
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"io"
@@ -302,9 +301,5 @@ func (c *Client) Playback(ctx context.Context, e Execution) (Result, error) {
 	return out, nil
 }
 func (r Result) Bytes() ([]byte, error) {
-	b, err := base64.StdEncoding.Strict().DecodeString(r.Data)
-	if err != nil || base64.StdEncoding.EncodeToString(b) != r.Data {
-		return nil, ErrProtocol
-	}
-	return b, nil
+	return decodeBodyData(r.Data)
 }
