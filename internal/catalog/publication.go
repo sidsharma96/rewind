@@ -151,29 +151,20 @@ func (c *Catalog) lockWriter(ctx context.Context, tx pgx.Tx, id ingest.Identity,
 	if err := c.gate(ctx, tx, id.Tenant, "SHARE"); err != nil {
 		return runInfo{}, time.Time{}, err
 	}
-	var allowed bool
-	grantQuery := "SELECT EXISTS(SELECT 1 FROM " + c.table("writer_grants") + `
-        WHERE project=$1 AND run_id=$2 AND instance_id=$3 AND principal_id=$4)`
-	err := tx.QueryRow(ctx, grantQuery, []byte(id.Tenant), []byte(writer.Owner.Run),
-		[]byte(writer.Owner.Instance), []byte(writer.SubmittedBy)).Scan(&allowed)
-	if err != nil {
-		return runInfo{}, time.Time{}, backend("check writer", err)
-	}
-	if !allowed {
-		return runInfo{}, time.Time{}, ingest.ErrDenied
-	}
-	var run, instance []byte
-	bindingQuery := "SELECT run_id,instance_id FROM " + c.table("bindings") + `
-        WHERE project=$1 AND trace_id=$2 AND span_id=$3 FOR UPDATE`
-	err = tx.QueryRow(ctx, bindingQuery, []byte(id.Tenant), id.Trace[:], id.Span[:]).Scan(&run, &instance)
+	// The gate keeps grants stable. Lock only the matching execution, so
+	// other bindings using the same grant can still be published concurrently.
+	query := "SELECT 1 FROM " + c.table("bindings") + " b JOIN " + c.table("writer_grants") + ` g
+        ON g.project=b.project AND g.run_id=b.run_id AND g.instance_id=b.instance_id
+        WHERE b.project=$1 AND b.trace_id=$2 AND b.span_id=$3
+          AND b.run_id=$4 AND b.instance_id=$5 AND g.principal_id=$6
+        FOR UPDATE OF b`
+	err := tx.QueryRow(ctx, query, []byte(id.Tenant), id.Trace[:], id.Span[:],
+		[]byte(writer.Owner.Run), []byte(writer.Owner.Instance), []byte(writer.SubmittedBy)).Scan(nil)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return runInfo{}, time.Time{}, ingest.ErrDenied
 	}
 	if err != nil {
 		return runInfo{}, time.Time{}, backend("lock write binding", err)
-	}
-	if string(run) != writer.Owner.Run || string(instance) != writer.Owner.Instance {
-		return runInfo{}, time.Time{}, ingest.ErrDenied
 	}
 	state, err := c.run(ctx, tx, id.Tenant, writer.Owner.Run)
 	if err != nil {
