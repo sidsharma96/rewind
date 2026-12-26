@@ -225,29 +225,23 @@ func (s *Server) view(w http.ResponseWriter, r *http.Request) {
 			s.fail(w, r, ErrProtocol, false)
 			return
 		}
-		page, err := s.readTrace(ctx, e, query.Get("cursor"))
+		page, err := s.tracePage(ctx, e, query.Get("cursor"))
 		if err != nil {
 			s.fail(w, r, err, false)
 			return
 		}
-		if page.Next != "" {
-			data.Next = data.Refresh + "&cursor=" + url.QueryEscape(page.Next)
+		if next := cursor(e, page.Next); next != "" {
+			data.Next = data.Refresh + "&cursor=" + url.QueryEscape(next)
 		}
-		for _, item := range page.Items {
-			itemExecution := e
-			itemExecution.Span, _ = traceid.ParseSpan(item.Span)
-			v := row{ID: item.Span, State: item.State, Name: "No final span", Owner: "Unavailable", Status: "Unavailable", Timing: "Unavailable", URL: inspectionURL("/view/capture", itemExecution, format)}
-			if item.State == "available" {
-				packet, err := s.metadata.Decode(item.Metadata)
-				if err != nil {
-					s.fail(w, r, err, false)
-					return
-				}
-				span, err := record.SpanAt(packet, 0, 0, 0)
-				if err != nil {
-					s.fail(w, r, err, false)
-					return
-				}
+		for _, entry := range page.Items {
+			item, err := s.traceItem(entry)
+			if err != nil {
+				s.fail(w, r, err, false)
+				return
+			}
+			v := row{ID: item.Span, State: item.State, Name: "No final span", Owner: "Unavailable", Status: "Unavailable", Timing: "Unavailable", URL: inspectionURL("/view/capture", entry.Execution, format)}
+			if entry.State == ingest.TraceAvailable {
+				span := entry.Span
 				v.Name = span.Metadata.Name
 				if v.Name == "" {
 					v.Name = "Unnamed operation (unknown name)"

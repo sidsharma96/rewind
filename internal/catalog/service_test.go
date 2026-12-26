@@ -484,6 +484,16 @@ func TestNativeHTTPSharedTraceRetryAndBrowser(t *testing.T) {
 	if resp.StatusCode != 200 || !strings.Contains(html, "unknown span kind -1") || !strings.Contains(html, "Unnamed operation") && !strings.Contains(html, "tool-attempt") {
 		t.Fatal("browser lost evidence", resp.StatusCode)
 	}
+	if strings.Count(html, "Link without a usable target") != len(page.Items) ||
+		strings.Count(html, "Recorded metadata, flags and context") != len(page.Items) ||
+		!strings.Contains(html, "cursor="+url.QueryEscape(page.Next)) {
+		t.Fatal("browser lost links, metadata or the API page continuation")
+	}
+	captureOnly, captureResp := get("/view?project=" + executions[0].Project + "&trace=" + (traceid.Trace{77}).String())
+	if captureResp.StatusCode != 200 || strings.Count(captureOnly, "no_span / Unavailable") != 2 ||
+		strings.Contains(captureOnly, "Recorded metadata, flags and context") {
+		t.Fatal("browser invented span evidence for capture-only records")
+	}
 	logoutCSRF := csrf(html)
 	if strings.Contains(html, "<script>bad()") {
 		t.Fatal("untrusted operation became HTML")
