@@ -91,7 +91,7 @@ func (c *Catalog) writeLocked(ctx context.Context, tx pgx.Tx, id ingest.Identity
 		return ingest.Receipt{}, nil, err
 	}
 	args := []any{[]byte(id.Tenant), id.Trace[:], id.Span[:], kind}
-	original, lifetime, err := c.record(ctx, tx, id, args)
+	original, lifetime, err := c.record(ctx, tx, id, args, nil)
 	if errors.Is(err, ingest.ErrNotFound) {
 		if operation == resolveEqualTyped || operation == resolveDifferentTyped {
 			return ingest.Receipt{}, nil, ingest.ErrIntegrity

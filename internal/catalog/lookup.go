@@ -106,7 +106,8 @@ func (c *Catalog) lookupLocked(ctx context.Context, tx pgx.Tx, id ingest.Identit
 		return ingest.Receipt{}, false, err
 	}
 	args = append(args, kind)
-	receipt, lifetime, err := c.record(ctx, tx, id, args)
+	var now *time.Time
+	receipt, lifetime, err := c.record(ctx, tx, id, args, &now)
 	if err != nil {
 		return ingest.Receipt{}, false, err
 	}
@@ -116,11 +117,10 @@ func (c *Catalog) lookupLocked(ctx context.Context, tx pgx.Tx, id ingest.Identit
 	if lifetime.Expired() {
 		return ingest.Receipt{}, false, ingest.ErrExpired
 	}
-	var now time.Time
-	if err = tx.QueryRow(ctx, "SELECT clock_timestamp()").Scan(&now); err != nil {
-		return ingest.Receipt{}, false, backend("read lookup time", err)
+	if now == nil {
+		return ingest.Receipt{}, false, ingest.ErrIntegrity
 	}
-	observed, err := lifetime.ObserveExpiry(now)
+	observed, err := lifetime.ObserveExpiry(*now)
 	if err != nil {
 		return ingest.Receipt{}, false, ingest.ErrIntegrity
 	}
@@ -140,12 +140,22 @@ func (c *Catalog) lookupLocked(ctx context.Context, tx pgx.Tx, id ingest.Identit
 	return ingest.Receipt{}, false, ingest.ErrExpired
 }
 
-func (c *Catalog) record(ctx context.Context, tx pgx.Tx, id ingest.Identity, args []any) (ingest.Receipt, ingest.Lifetime, error) {
+// Read the record in a fresh statement after taking the binding lock. Readers
+// request the database time unless expiry is already saved. Writers pass nil
+// because they already sampled the clock for run admission under the same lock.
+func (c *Catalog) record(ctx context.Context, tx pgx.Tx, id ingest.Identity, args []any, lookupTime **time.Time) (ingest.Receipt, ingest.Lifetime, error) {
 	var digest, run, instance, submitter []byte
 	var size int64
 	var expired bool
 	var accepted, expires, until time.Time
-	err := tx.QueryRow(ctx, "SELECT digest,size,owner_run,owner_instance,submitted_by,accepted_at,expires_at,marker_until,expired FROM "+c.table("records")+" WHERE project=$1 AND trace_id=$2 AND span_id=$3 AND kind=$4", args...).Scan(&digest, &size, &run, &instance, &submitter, &accepted, &expires, &until, &expired)
+	query := "SELECT digest,size,owner_run,owner_instance,submitted_by,accepted_at,expires_at,marker_until,expired"
+	dest := []any{&digest, &size, &run, &instance, &submitter, &accepted, &expires, &until, &expired}
+	if lookupTime != nil {
+		query += ",CASE WHEN expired THEN NULL ELSE clock_timestamp() END"
+		dest = append(dest, lookupTime)
+	}
+	query += " FROM " + c.table("records") + " WHERE project=$1 AND trace_id=$2 AND span_id=$3 AND kind=$4"
+	err := tx.QueryRow(ctx, query, args...).Scan(dest...)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ingest.Receipt{}, ingest.Lifetime{}, ingest.ErrNotFound
 	}
